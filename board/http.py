@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import __version__
 from .auth import Auth, AuthError
 from .domain import Board, BoardError
+from .maintenance import UpdateGate, PROTOCOL as UPDATE_PROTOCOL
 
 MAX_BODY = 1024 * 1024
 STATIC_SUFFIXES = {".html", ".css", ".js", ".svg", ".png", ".webp", ".ico", ".woff2", ".json"}
@@ -32,9 +33,17 @@ class WorkboardServer(ThreadingHTTPServer):
     def __init__(self, address: tuple[str, int], db: str | Path, web_dir: str | Path):
         self.board = Board(str(db))
         self.auth = Auth(db)
+        self.update = UpdateGate(self.board)
         self.web_dir = Path(web_dir).resolve()
         self.connections = threading.BoundedSemaphore(64)
         super().__init__(address, Handler)
+
+    def serve_forever(self, poll_interval=0.5):
+        self.update.start(self.shutdown)
+        try:
+            super().serve_forever(poll_interval)
+        finally:
+            self.update.stop()
 
     def process_request(self, request, client_address):
         if not self.connections.acquire(blocking=False):
@@ -222,6 +231,14 @@ class Handler(BaseHTTPRequestHandler):
         auth, board = self.server.auth, self.server.board
         if parts == ["me"] and method == "GET":
             return 200, principal
+        if parts == ["update", "status"] and method == "GET":
+            return 200, self.server.update.status(principal)
+        if parts == ["update", "install"] and method == "POST":
+            auth.require_admin(principal)
+            return 202, self.server.update.install(principal, body)
+        if parts == ["update", "cancel"] and method == "POST":
+            auth.require_admin(principal)
+            return 202, self.server.update.cancel(principal, body)
         if parts == ["version"] and method == "GET":
             from .version import get_version
             return 200, get_version(check=False)
@@ -263,21 +280,43 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_api(self, parts: list[str], query: dict):
         method = self.command
+        if method in {"GET", "HEAD"} and (self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length", "0") != "0"):
+            raise AuthError(400, "GET and HEAD requests must not carry a body")
+        body = self.read_body() if method in {"POST", "PATCH", "DELETE"} else {}
+        # Hold the gate across authentication, domain transactions (including
+        # GET expiration/worker updates), replay receipts and the HTTP result.
+        # The supervisor ACK can never overlap a user transaction.
+        with self.server.update.lock:
+            return self.handle_api_locked(parts, query, method, body)
+
+    def handle_api_locked(self, parts: list[str], query: dict, method: str, body: dict):
+        gate = self.server.update
         if method in {"GET", "HEAD"} and parts == ["health"]:
+            gate.assert_admission(method, parts)
+            qid = gate.current_quiesce_id()
             return self.respond(200, {
                 "status": "ok",
                 "version": __version__,
                 "setup_required": self.server.auth.setup_required(),
-                "setup_allowed": len(os.getenv("BOARD_SETUP_TOKEN", "")) >= 16,
+                "setup_allowed": len(os.getenv("BOARD_SETUP_TOKEN", "")) >= 16 and not gate.is_frozen(),
+                "managed": gate.managed,
+                "update_protocol": UPDATE_PROTOCOL if gate.managed else None,
+                "maintenance": gate.is_frozen(),
+                "quiesced": qid is not None,
+                "quiesce_id": qid,
             })
-        if method in {"GET", "HEAD"} and (self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length", "0") != "0"):
-            raise AuthError(400, "GET and HEAD requests must not carry a body")
-        body = self.read_body() if method in {"POST", "PATCH", "DELETE"} else {}
         if parts == ["setup"] and method == "POST":
+            gate.assert_admission(method, parts)
             result = self.server.auth.network_setup(body.get("name", "owner"), body.get("setup_token"),
                                                      os.getenv("BOARD_SETUP_TOKEN"))
             return self.respond(201, result)
+        # Maintenance is deliberately public via /health: reject frozen
+        # domain routes even before auth, proving a candidate cannot admit
+        # user traffic while the supervisor is verifying it. No data leaks.
+        if gate.is_frozen():
+            gate.assert_admission(method, parts)
         principal = self.principal()
+        gate.assert_admission(method, parts)
         if method == "HEAD":
             raise AuthError(405, "method not allowed")
         # Avoid allocating durable replay slots for unauthorised scopes.

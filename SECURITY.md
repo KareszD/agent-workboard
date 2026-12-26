@@ -26,6 +26,39 @@ host's access and approval policy.
 - Keep a single service instance per SQLite database on a local disk. Do not
   mount Docker sockets, credential folders or a worker's checkout into the board.
 
+## Managed release installation
+
+Managed mode is explicit local enrollment. It gives the immutable supervisor
+permission to replace only the Workboard application runtime with a verified
+official stable release, after an authenticated administrator deliberately
+requests installation. Never grant that administrator credential to an agent.
+Plain/manual mode retains the update notice without an installer.
+
+- Metadata and asset requests are restricted to the official repository and
+  expected release names. The updater validates the GitHub-published ZIP
+  SHA-256, the companion checksum when present, the manifest, exact paths and
+  supervisor compatibility. It refuses incompatible or malformed assets and
+  arbitrary URLs or commands. The controller itself is not in the mutable ZIP.
+- A digest is integrity evidence, not an independent code-signing guarantee.
+  Managed mode trusts the official publisher and their GitHub account. If you
+  require independent source review, do not enroll; choose and review a tag
+  manually. Protect GitHub maintainer credentials and build workflows.
+- The supervisor uses the existing non-root service account; its dedicated
+  private update directory contains application slots, journal/control files
+  and SQLite backup snapshots. It does not need privileged container access,
+  Docker socket, shell access to workers or arbitrary host paths. Do not mount
+  extra credential/work directories into the service.
+- Maintenance drains active leases and pauses conflicting operations. Do not
+  circumvent the drain, mutate database/control files externally, start the
+  old base against a newer managed database, or bypass the offline recovery
+  guard. Stop the supervisor and wait for its heartbeat to become stale
+  before manual backup/restore; use `--offline-managed` as documented.
+- Keep independent backups, compatible base sources and sufficient disk space.
+  Rollback is a startup-health recovery mechanism, not a guarantee against
+  malicious publisher code, host compromise, every later migration bug or all
+  storage/power failures. In uncertain recovery, retain all state and seek
+  trusted operator guidance rather than deleting files.
+
 ## Report a vulnerability
 
 If GitHub private vulnerability reporting is enabled, use the repository's

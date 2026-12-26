@@ -21,6 +21,16 @@ not require a particular AI vendor or paid model service.
    action or execution of downloaded content, stop and seek approval from the
    actual owner. Never commit tokens, live databases or raw private task logs.
 
+## Service maintenance
+
+The update notice and managed installer are human administrator operations.
+A task or agent-scoped token does not authorize an update. During maintenance
+drain, finish or checkpoint and release your current valid lease; do not renew
+indefinitely if the operator has asked to drain. Wait for the service and its
+maintenance status to recover before claiming more work. Never start, install
+or roll back an update on the operator's behalf without their explicit
+authorization, nor bypass managed database/lease guards.
+
 ## If you are an agent changing this repository
 
 Use an isolated checkout and disposable database. See [CONTRIBUTING.md](CONTRIBUTING.md)

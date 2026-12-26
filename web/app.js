@@ -9,7 +9,7 @@ const writeStore=(key,value)=>{try{value?sessionStorage.setItem(key,value):sessi
 const getPref=(key)=>{try{return localStorage.getItem(key)||''}catch{return ''}};
 const setPref=(key,val)=>{try{localStorage.setItem(key,val)}catch{}};
 const views={board:'Work queue',review:'Review inbox',agents:'Agents',activity:'Activity',setup:'Agent setup'};
-const state={token:readStore('workboard.token'),me:null,health:{},projects:[],project:'',tasks:[],stats:{},workers:[],events:[],tokens:[],version:{},view:'board',mode:getPref('workboard.mode')||((window.matchMedia&&window.matchMedia('(max-width:760px)').matches)?'list':'board'),query:'',priority:'',status:'',error:'',loading:true,selected:'',last:'',busy:false};
+const state={token:readStore('workboard.token'),me:null,health:{},projects:[],project:'',tasks:[],stats:{},workers:[],events:[],tokens:[],version:{},view:'board',mode:getPref('workboard.mode')||((window.matchMedia&&window.matchMedia('(max-width:760px)').matches)?'list':'board'),query:'',priority:'',status:'',error:'',loading:true,selected:'',last:'',busy:false,update:{managed:false,can_install:false,state:'idle'},updateOffline:false,updateVerified:false,rollbackVerified:false,maintenancePending:false,updatePollExpired:false,updateNoticeDismissed:false,updateUnknownSince:0,updateRequestedVersion:'',updateSubmitting:false};
 const copyValues=new Map();
 let toastTimer;
 let loadEpoch=0;
@@ -68,25 +68,153 @@ function renderNav(){
   document.querySelectorAll('[data-view]').forEach(v=>{if(v.dataset.view===state.view)v.setAttribute('aria-current','page');else v.removeAttribute('aria-current')});
   const project=currentProject(),select=$('#project-select');
   select.innerHTML=state.projects.length?state.projects.map(p=>'<option value="'+h(p.id)+'"'+(p.id===state.project?' selected':'')+'>'+h(p.name||p.id)+'</option>').join(''):'<option value="">No project</option>';
-  select.disabled=!state.projects.length;
+  select.disabled=!state.projects.length||updateLocked();
   $('.project-icon').textContent=String(project?.name||'W').slice(0,1).toUpperCase();
   $('#workspace-name').textContent=project?.name||'Workspace';
   $('#breadcrumb-view').textContent=views[state.view];
   $('#nav-count').textContent=state.tasks.filter(t=>lane(t)==='ready').length||'';
   $('#review-count').textContent=state.tasks.filter(t=>lane(t)==='review').length||'';
-  $('#new-project').hidden=!isAdmin();
-  $('#create-task').disabled=!(canManage()&&state.project);
+  $('#new-project').hidden=!isAdmin();$('#new-project').disabled=updateLocked();
+  $('#create-task').disabled=!(canManage()&&state.project&&!updateLocked());
   $('#signout').hidden=!state.me;
   $('#last-update').textContent=state.last?'Updated '+ago(state.last):'Not synced';
   const installed=state.version.installed_version||state.version.version||state.health.version||'';$('.footer-tag').textContent=installed?String(installed):'SELF-HOSTED';$('.footer-tag').title='Installed Workboard version';
 }
+const UPDATE_ACTIVE=new Set(['queued','downloading','draining','quiesced','backing_up','installing','restarting','verifying']);
+const UPDATE_TERMINAL=new Set(['completed','failed','rolled_back','cancelled']);
+const UPDATE_LABELS={queued:'Update queued',downloading:'Downloading verified release',draining:'Waiting for active workers',quiesced:'Work queue paused',backing_up:'Backing up board data',installing:'Installing update',restarting:'Restarting Workboard',verifying:'Verifying updated server',completed:'Update installed',failed:'Update failed',rolled_back:'Update rolled back',cancelled:'Update cancelled',idle:'Ready for updates',unknown:'Checking installation request'};
+const UPDATE_PHASES=[{name:'Prepare',states:['queued','downloading']},{name:'Drain',states:['draining','quiesced']},{name:'Backup',states:['backing_up']},{name:'Install & restart',states:['installing','restarting']},{name:'Verify',states:['verifying','completed']}];
+let updateTimer=null,updateInFlight=false,updateDeadline=0,updateGeneration=0;
+function updateState(){return String(state.update?.state||'idle')}
+function updateActive(){return UPDATE_ACTIVE.has(updateState())||updateState()==='unknown'||Boolean(state.maintenancePending)}
+function updateLocked(){return updateActive()||state.updateSubmitting===true||state.updateOffline===true||(updateState()==='completed'&&!state.updateVerified)}
+function versionAvailable(){return state.version.update_available===true&&state.version.check_status==='ok'&&/^\d+\.\d+\.\d+$/.test(String(state.version.latest_version||''))}
+function canInstallUpdate(){return Boolean(isAdmin()&&state.update?.managed===true&&state.update?.can_install===true&&versionAvailable()&&!updateLocked())}
+function canCancelUpdate(){return Boolean(isAdmin()&&state.update?.can_cancel===true&&UPDATE_ACTIVE.has(updateState())&&!state.updateOffline&&!state.updateSubmitting)}
+function updateHealthy(status,health){return Boolean(health&&health.status==='ok'&&health.maintenance!==true&&status&&status.installed_version&&String(health.version)===String(status.installed_version))}
+function acceptUpdateStatus(status,health=state.health){
+  state.update=obj(status);state.updateOffline=false;state.updatePollExpired=false;
+  state.health=health||state.health;
+  const phase=updateState();
+  state.updateVerified=phase==='completed'&&updateHealthy(status,health)&&String(health.version)===String(status.target_version)&&Boolean(status.target_version);
+  state.rollbackVerified=phase==='rolled_back'&&updateHealthy(status,health);
+  state.maintenancePending=Boolean(health?.maintenance)||((phase==='completed'||phase==='rolled_back')&&!updateHealthy(status,health));
+  if(UPDATE_ACTIVE.has(phase)){state.updateNoticeDismissed=false}
+  if(state.updateUnknownSince&&phase!=='idle')state.updateUnknownSince=0;
+}
+function updateActionButton(){return canInstallUpdate()?button('Install update','data-action="install-update"','button primary'):''}
+function updateSteps(phase){
+  let current=UPDATE_PHASES.findIndex(p=>p.states.includes(phase));
+  if(current<0)return '';
+  return '<ol class="update-steps" aria-label="Update progress">'+UPDATE_PHASES.map((p,i)=>'<li class="'+(i<current?'complete':i===current?'current':'pending')+'"'+(i===current?' aria-current="step"':'')+'><span class="update-step-dot" aria-hidden="true">'+(i<current?'✓':i+1)+'</span><span>'+h(p.name)+'</span></li>').join('')+'</ol>';
+}
+function updateProgress(){
+  const status=obj(state.update),phase=updateState();
+  if(phase==='idle'&&!state.maintenancePending&&!state.updateOffline)return '';
+  if(state.updateNoticeDismissed&&!updateLocked())return '';
+  const verified=state.updateVerified,rolled=state.rollbackVerified;
+  let label=Object.hasOwn(UPDATE_LABELS,phase)?UPDATE_LABELS[phase]:'Update status';
+  if(phase==='idle'&&state.maintenancePending)label='Board maintenance in progress';
+  if(phase==='completed'&&!verified)label='Verifying updated server';
+  if(phase==='rolled_back'&&!rolled)label='Checking rollback health';
+  if(state.updateOffline)label='Reconnecting after restart';
+  if(state.updatePollExpired)label='Update status not yet verified';
+  const tone=phase==='failed'||phase==='rolled_back'?'failed':phase==='completed'&&verified?'success':'working';
+  const from=status.installed_version||state.version.installed_version||state.health.version||'Unknown',target=status.target_version||state.updateRequestedVersion||'Unknown';
+  let message=status.message||'The server has not reported another status yet.';
+  if(state.updateOffline)message='The server is temporarily unavailable. This may happen during a restart. Workboard is keeping your session in memory and will check again; installation is not yet verified.';
+  if(phase==='completed'&&verified)message='The updated server is healthy, its installed version matches the requested version, and your authenticated connection is restored. Reload when convenient to use any updated browser assets.';
+  if(phase==='completed'&&!verified&&!state.updateOffline)message='The supervisor reports completion; waiting to verify the healthy server and exact requested version.';
+  if(phase==='rolled_back'&&rolled)message='The supervisor reported a rollback and the previous server is healthy again. Review the failure details before trying another update.';
+  if(state.updatePollExpired)message='Automatic status checks reached their time limit. Do not retry installation until the supervisor status is known. Check again manually.';
+  const leases=Number.isSafeInteger(status.active_leases)?'<span class="update-lease-count">Active leases: <strong>'+status.active_leases+'</strong></span>':'';
+  return '<section class="update-progress '+tone+'" role="status" aria-live="polite" aria-atomic="true"><div class="update-progress-head"><div><p class="eyebrow"><span class="pulse-dot'+(state.updateOffline?' waiting':'')+'"></span>Managed update</p><h3>'+h(label)+'</h3><span class="update-version">Installed '+h(from)+(target!=='Unknown'?' · target '+h(target):'')+'</span></div><div class="action-row">'+(canCancelUpdate()?button('Cancel queued update','data-action="cancel-update"','button danger'):'')+button('Check status','data-action="refresh-update"')+(!updateLocked()&&['failed','rolled_back','cancelled'].includes(phase)?updateActionButton():'')+(!updateLocked()&&UPDATE_TERMINAL.has(phase)?button('Dismiss','data-action="dismiss-update"','subtle'):'')+'</div></div>'+
+    (updateLocked()?updateSteps(phase):'')+'<p class="update-message">'+h(String(message).slice(0,1000))+'</p>'+((phase==='rolled_back'||phase==='failed')&&status.message&&message!==status.message?'<p class="update-message muted">'+h(String(status.message).slice(0,1000))+'</p>':'')+(status.request_id?'<span class="update-receipt">Request '+h(String(status.request_id).slice(0,40))+'</span>':'')+leases+(updateLocked()?'<p class="update-note">Browser changes are paused until the update status is resolved. Existing workers can finish or release their leases before maintenance begins.</p>':'')+'</section>';
+}
+function updateModal(){
+  if(!canInstallUpdate())return;
+  const target=String(state.version.latest_version),installed=String(state.version.installed_version||state.health.version||'Unknown');
+  setModal(modalHeader('Install Workboard '+target)+'<div class="modal-content"><div class="update-confirm"><div><span class="micro-label">Installed</span><strong>'+h(installed)+'</strong></div><span aria-hidden="true">→</span><div><span class="micro-label">Target release</span><strong>'+h(target)+'</strong></div></div><p>Queue this official release for installation. New claims will pause, current workers can finish or safely release their jobs, and the supervisor will take a consistent database backup before installing.</p><p class="notice">The board will briefly go offline during restart. The supervisor must verify the target version and healthy server, or report a failure or rollback. Leave this tab open to follow the status.</p><form data-form="install-update" data-version="'+h(target)+'">'+dialogError()+formButtons('Queue update')+'</form></div>');
+}
+function cancelUpdateModal(){
+  if(!canCancelUpdate())return;
+  setModal(modalHeader('Cancel queued update')+'<div class="modal-content"><p>The supervisor has not yet acknowledged the installation. Cancel the queued request and allow work to continue?</p><form data-form="cancel-update">'+dialogError()+formButtons('Cancel queued update')+'</form></div>');
+}
+function renderUpdateUI(){
+  renderNav();
+  const slot=$('#update-slot');if(slot)slot.innerHTML=versionStatus();
+  const panel=$('#version-panel');if(panel)panel.outerHTML=versionPanel();
+}
+function loseUpdateAuthentication(){sessionEpoch++;loadEpoch++;state.busy=false;state.loading=false;state.token='';writeStore('workboard.token','');clearSensitiveState();state.error='';setConnected(true);render();loginModal()}
+function resetUpdatePolling(){
+  clearTimeout(updateTimer);updateTimer=null;updateGeneration++;updateInFlight=false;updateDeadline=0;
+}
+function scheduleUpdatePoll(reset=false){
+  if(!state.me||!state.token)return;
+  if(reset||!updateDeadline){updateDeadline=Date.now()+10*60*1000;state.updatePollExpired=false}
+  clearTimeout(updateTimer);updateTimer=null;
+  if(Date.now()>=updateDeadline){state.updatePollExpired=true;renderUpdateUI();return}
+  updateTimer=setTimeout(()=>void pollUpdate(),2000);
+}
+async function pollUpdate({manual=false}={}){
+  if(!state.me||!state.token||updateInFlight)return;
+  if(manual){updateDeadline=Date.now()+10*60*1000;state.updatePollExpired=false}
+  clearTimeout(updateTimer);updateTimer=null;
+  const generation=updateGeneration,scope=currentScope();
+  updateInFlight=true;
+  try{
+    const health=await api('/health','GET',undefined,'');
+    const status=await api('/update/status');
+    if(generation!==updateGeneration||!sameScope(scope))return;
+    if(state.updateUnknownSince&&status.state==='idle'&&Date.now()-state.updateUnknownSince<10000){state.health=health;state.updateOffline=false;renderUpdateUI();scheduleUpdatePoll();return}
+    const wasLocked=updateLocked();
+    acceptUpdateStatus(status,health);state.updateUnknownSince=0;
+    setConnected(health.status==='ok');
+    renderUpdateUI();
+    if(updateLocked()){scheduleUpdatePoll()}
+    else{
+      updateDeadline=0;
+      if(wasLocked||manual){await refresh({force:true});if(state.updateVerified&&wasLocked)notify('Update installed and server verified');else if(state.update.state==='rolled_back'&&state.rollbackVerified&&wasLocked)notify('Update rolled back; previous server restored',true)}
+    }
+  }catch(e){
+    if(generation!==updateGeneration||!sameScope(scope))return;
+    if(e.status===401||e.status===403){loseUpdateAuthentication();return}
+    if(updateLocked()||state.updateUnknownSince){
+      if(e.status===503||!e.status){state.updateOffline=true;setConnected(false);$('#server-label').textContent='Checking update connection';renderUpdateUI();scheduleUpdatePoll()}
+      else{state.updatePollExpired=true;state.updateOffline=false;updateDeadline=Date.now();renderUpdateUI();notify('Update status could not be verified. Check status before taking another action.',true)}
+    }else if(manual){notify('Could not read update status. No installation was started.',true)}
+  }finally{if(generation===updateGeneration)updateInFlight=false}
+}
+async function queueUpdate(version){
+  if(!canInstallUpdate()||String(state.version.latest_version)!==version)throw Error('Release information changed. Refresh update status before installing.');
+  state.updateRequestedVersion=version;state.updateNoticeDismissed=false;state.updateSubmitting=true;const scope=currentScope();
+  try{
+    const status=await api('/update/install','POST',{version});
+    if(!sameScope(scope))return;state.updateSubmitting=false;
+    acceptUpdateStatus(status,state.health);if(!UPDATE_ACTIVE.has(updateState())&&updateState()!=='completed')throw Error('The server did not confirm an update request. Check status before trying again.');
+    $('#modal').close();render();scheduleUpdatePoll(true);notify('Update request queued');
+  }catch(e){
+    if(!sameScope(scope))return;state.updateSubmitting=false;
+    if(e.status)throw e;
+    state.updateUnknownSince=Date.now();state.update={...state.update,state:'unknown',target_version:version,message:'The installation request outcome is unknown. Checking the supervisor before allowing another attempt.'};state.maintenancePending=true;state.updateNoticeDismissed=false;
+    $('#modal').close();render();scheduleUpdatePoll(true);
+  }
+}
+async function cancelQueuedUpdate(){
+  if(!canCancelUpdate())throw Error('The supervisor can no longer cancel this request. Check its current status.');
+  const scope=currentScope();state.updateSubmitting=true;
+  try{const status=await api('/update/cancel','POST',{});if(!sameScope(scope))return;state.updateSubmitting=false;acceptUpdateStatus(status,state.health);$('#modal').close();render();scheduleUpdatePoll(true);notify('Cancellation requested')}
+  catch(e){if(!sameScope(scope))return;state.updateSubmitting=false;if(e.status)throw e;$('#modal').close();state.updateOffline=true;render();scheduleUpdatePoll(true);notify('Cancellation outcome unknown. Checking supervisor status.',true)}
+}
+
 function versionStatus(){
+  const progress=updateProgress();if(progress)return progress;
   const v=state.version;
   const installed=v.installed_version||v.version||state.health.version||'Unknown';
   let check=v.check_status||v.status||'not_checked';
   if(v.update_available===true&&['ok','success','available'].includes(check)){
     const url=safeExternal(v.release_url);
-    return '<div class="version-banner" role="status"><div><strong>Update available</strong> <span class="muted">'+h(v.latest_version||'new release')+' · installed '+h(installed)+'</span></div><div class="action-row">'+(url?'<a class="button" href="'+h(url)+'" target="_blank" rel="noopener noreferrer">Release notes &amp; update instructions</a>':'')+button('Details','data-action="version-details"')+'</div></div>';
+    return '<div class="version-banner" role="status"><div><strong>Update available</strong> <span class="muted">'+h(v.latest_version||'new release')+' · installed '+h(installed)+'</span></div><div class="action-row">'+(url?'<a class="button" href="'+h(url)+'" target="_blank" rel="noopener noreferrer">Release notes &amp; update instructions</a>':'')+updateActionButton()+button('Details','data-action="version-details"')+'</div></div>';
   }
   return '';
 }
@@ -96,9 +224,9 @@ function render(){
   if(state.loading){view.innerHTML=heading('Operations',views[state.view],'Connecting to your workspace…')+'<div class="stats-grid skeleton-grid" aria-hidden="true">'+('<div class="skeleton"></div>'.repeat(5))+'</div><div class="panel loading-panel" role="status">Loading…</div>';return}
   if(state.error){view.innerHTML=heading('Operations',views[state.view],'Your workspace could not be loaded.')+empty('Unable to connect',state.error,button('Retry','data-action="retry"','button primary'),true);return}
   if(!state.me){view.innerHTML=heading('Operations','Welcome to Workboard','Sign in to manage your agent workspace.')+empty('Connect your workspace','Enter your admin or project token, or initialize a new self-hosted board.',button('Connect','data-action="login"','button primary'));return}
-  if(!state.project&&state.view!=='setup'){view.innerHTML=versionStatus()+heading('Workspace','Create your first project','Projects keep agents, tasks and work history isolated.')+empty('No projects yet',canManage()?'Create a project to start coordinating your agents.':'Ask an administrator to grant access to a project.',isAdmin()?button('Create project','data-action="new-project"','button primary'):'');return}
+  if(!state.project&&state.view!=='setup'){view.innerHTML='<div id="update-slot">'+versionStatus()+'</div>'+heading('Workspace','Create your first project','Projects keep agents, tasks and work history isolated.')+empty('No projects loaded',updateLocked()?'Project changes and data refresh are paused until the update completes.':canManage()?'Create a project to start coordinating your agents.':'Ask an administrator to grant access to a project.',isAdmin()&&!updateLocked()?button('Create project','data-action="new-project"','button primary'):'');return}
   const map={board:renderBoard,review:renderReview,agents:renderAgents,activity:renderActivity,setup:renderSetup};
-  view.innerHTML=versionStatus()+map[state.view]();
+  view.innerHTML='<div id="update-slot">'+versionStatus()+'</div>'+map[state.view]();
 }
 function renderStats(){
   let counts={};for(const [key] of lanes)counts[key]=state.tasks.filter(t=>lane(t)===key).length;
@@ -159,10 +287,10 @@ function versionPanel(){
   const v=state.version,installed=v.installed_version||v.version||state.health.version||'Unknown',checked=v.check_status||v.status||'not_checked',latest=v.latest_version||'Not checked';
   const enabled=getPref('workboard.autoUpdate')!=='no'&&checked!=='disabled',url=safeExternal(v.release_url);
   const checkText={ok:'Release check succeeded',not_checked:'No release check yet',offline:'Could not reach GitHub',disabled:'Release checks are disabled',error:'Release check failed',success:'Release check succeeded'}[checked]||checked;
-  return '<article class="panel panel-padded"><div class="panel-heading"><h2>Version &amp; updates</h2>'+badge(v.update_available===true&&checked==='ok'?'Update available':'Installed','ready')+'</div><dl class="detail-grid"><div><dt>Installed</dt><dd>'+h(installed)+'</dd></div><div><dt>Latest public release</dt><dd>'+h(latest)+'</dd></div><div><dt>Last checked</dt><dd>'+h(formatDate(v.checked_at))+'</dd></div><div><dt>Check status</dt><dd>'+h(checkText)+'</dd></div></dl>'+(v.notes?'<p class="release-note">'+h(String(v.notes).slice(0,6000))+'</p>':'')+
+  return '<article id="version-panel" class="panel panel-padded"><div class="panel-heading"><h2>Version &amp; updates</h2>'+badge(v.update_available===true&&checked==='ok'?'Update available':'Installed','ready')+'</div><dl class="detail-grid"><div><dt>Installed</dt><dd>'+h(installed)+'</dd></div><div><dt>Latest public release</dt><dd>'+h(latest)+'</dd></div><div><dt>Last checked</dt><dd>'+h(formatDate(v.checked_at))+'</dd></div><div><dt>Check status</dt><dd>'+h(checkText)+'</dd></div></dl>'+(v.notes?'<p class="release-note">'+h(String(v.notes).slice(0,6000))+'</p>':'')+
     (url?'<a class="button" href="'+h(url)+'" target="_blank" rel="noopener noreferrer">Read release notes &amp; update instructions</a>':'')+
-    '<p class="description">Updates are never installed automatically. Back up your board data and follow the installation guide for your chosen deployment before updating.</p>'+
-    (canManage()&&checked!=='disabled'?'<div class="action-row">'+button('Check GitHub now','data-action="check-update"','button primary')+'</div>'+(isAdmin()?'<label class="checkbox"><input type="checkbox" id="auto-update"'+(enabled?' checked':'')+'>Check once daily when I open Workboard</label>':'')+'<p class="help muted">Checks contact the public GitHub release API. No task or credential data is sent. Disable automatic checks whenever you like.</p>':'')+'</article>';
+    (state.update?.managed===true?'<p class="description">Managed updates require explicit administrator action. The supervisor drains active work, backs up board data, installs the official release, restarts and verifies the server.</p>'+updateActionButton():'<p class="description">Automatic installation is not enabled for this deployment. Back up your board data and follow the release installation guide for Docker or plain Python.</p>')+
+    (canManage()&&checked!=='disabled'&&!updateLocked()?'<div class="action-row">'+button('Check GitHub now','data-action="check-update"','button primary')+'</div>'+(isAdmin()?'<label class="checkbox"><input type="checkbox" id="auto-update"'+(enabled?' checked':'')+'>Check once daily when I open Workboard</label>':'')+'<p class="help muted">Checks contact the public GitHub release API. No task or credential data is sent. Disable automatic checks whenever you like.</p>':'')+'</article>';
 }
 function renderSetup(){
   const origin=location.origin,project=state.project||'your-project';
@@ -256,7 +384,7 @@ async function loadTaskPages(project){
   return {tasks,total,partial:tasks.length<total};
 }
 async function refreshSupplement(){
-  if(!state.me)return;
+  if(!state.me||updateLocked())return;
   const project=state.project,view=state.view,scope=currentScope();
   try{
     if(view==='agents'&&project){const res=await api(projectPath('/workers'));if(sameScope(scope)&&state.view===view)state.workers=arr(res.workers)}
@@ -269,17 +397,27 @@ async function refreshSupplement(){
   }catch(e){if(sameScope(scope)&&state.view===view){notify('Could not refresh '+views[view]+': '+e.message,true);const node=$('#view');const warning=document.createElement('p');warning.className='notice';warning.textContent='Some '+views[view].toLowerCase()+' data could not be loaded. '+e.message;node.prepend(warning)}}
 }
 async function refresh({initial=false,force=false}={}){
+  if(updateLocked()&&state.me&&state.token){void pollUpdate({manual:true});return}
   if(state.busy&&!initial&&!force)return;
   const epoch=++loadEpoch;state.busy=true;
   const old=state.project;
   if(initial){state.loading=true;state.error='';render()}
   try{
-    state.health=await api('/health','GET',undefined,'');
+    const health=await api('/health','GET',undefined,'');
+    if(epoch!==loadEpoch)return;state.health=health;
     if(!state.token){clearSensitiveState();state.loading=false;state.error='';setConnected(true);render();loginModal();return}
     const me=await api('/me');
+    if(epoch!==loadEpoch)return;state.me=me;
+    try{const version=await api('/version');if(epoch!==loadEpoch)return;state.version=version}catch{/* older server may not expose version */}
+    try{
+      const status=await api('/update/status');if(epoch!==loadEpoch)return;acceptUpdateStatus(status,health);
+    }catch(e){if(epoch!==loadEpoch)return;if(e.status===401)throw e;state.update={managed:false,can_install:false,state:'idle'};state.maintenancePending=health.maintenance===true}
+    if(updateLocked()){
+      state.loading=false;state.error='';setConnected(true);render();scheduleUpdatePoll(true);return;
+    }
     const projects=await api('/projects');
     if(epoch!==loadEpoch)return;
-    state.me=me;state.projects=arr(projects.projects);
+    state.projects=arr(projects.projects);
     state.project=state.projects.some(p=>p.id===state.project)?state.project:state.projects.some(p=>p.id===readStore('workboard.project'))?readStore('workboard.project'):state.projects[0]?.id||'';
     writeStore('workboard.project',state.project);
     if(state.project){
@@ -289,29 +427,32 @@ async function refresh({initial=false,force=false}={}){
       state.tasks=rows.tasks;state.taskTotal=rows.total;state.partial=rows.partial;state.stats=stats;
     }else{state.tasks=[];state.taskTotal=0;state.partial=false;state.stats={}}
     if(old!==state.project){state.events=[];state.workers=[]}
-    try{const version=await api('/version');if(epoch!==loadEpoch)return;state.version=version}catch{/* version endpoint unavailable is not an update */}
-    if(epoch!==loadEpoch)return;
     state.loading=false;state.error='';state.last=new Date().toISOString();setConnected(true);render();
     await refreshSupplement();
-    if(initial&&isAdmin()&&state.version.check_status!=='disabled'&&getPref('workboard.autoUpdate')!=='no'){
+    if(initial&&isAdmin()&&state.version.check_status!=='disabled'&&getPref('workboard.autoUpdate')!=='no'&&!updateLocked()){
       const last=Number(getPref('workboard.lastUpdateCheck')||0);
       if(Date.now()-last>=24*60*60*1000){setPref('workboard.lastUpdateCheck',String(Date.now()));void checkUpdate(false)}
     }
   }catch(e){
     if(epoch!==loadEpoch)return;
     state.loading=false;
-    if(e.status===401){sessionEpoch++;state.token='';writeStore('workboard.token','');clearSensitiveState();state.error='';render();loginModal()}
-    else{state.error=e.message||'Connection failed';setConnected(false);render()}
+    if(e.status===401||e.status===403){loseUpdateAuthentication();return}
+    if(updateLocked()&&(e.status===503||!e.status)){state.updateOffline=true;state.error='';setConnected(false);render();scheduleUpdatePoll();return}
+    if(e.status===503&&state.token&&state.me){
+      try{const health=await api('/health','GET',undefined,'');const status=await api('/update/status');if(epoch!==loadEpoch)return;acceptUpdateStatus(status,health);if(updateLocked()){state.error='';render();scheduleUpdatePoll(true);return}}catch{/* generic service unavailable */}
+    }
+    state.error=e.message||'Connection failed';setConnected(false);render()
   }finally{if(epoch===loadEpoch)state.busy=false}
 }
+
 async function checkUpdate(manual=true){
-  if(!canManage()||state.version.check_status==='disabled')return;
+  if(!canManage()||state.version.check_status==='disabled'||updateLocked())return;
   const scope=currentScope(),buttons=document.querySelectorAll('[data-action="check-update"]');buttons.forEach(b=>{b.disabled=true;b.textContent='Checking…'});
-  try{const res=await api('/version/check','POST',{});if(!sameScope(scope))return;state.version=res;setPref('workboard.lastUpdateCheck',String(Date.now()));render();if($('#modal').open&&$('#modal-heading')?.textContent==='Workboard updates')versionModal();if(manual){notify(res.check_status==='ok'?(res.update_available?'A newer release is available':'You have the latest release'):'Could not check for updates',res.check_status!=='ok')}}
+  try{const res=await api('/version/check','POST',{});if(!sameScope(scope))return;state.version=res;try{const status=await api('/update/status');if(!sameScope(scope))return;acceptUpdateStatus(status,state.health);if(updateLocked())scheduleUpdatePoll(true)}catch{/* older unmanaged server */}setPref('workboard.lastUpdateCheck',String(Date.now()));render();if($('#modal').open&&$('#modal-heading')?.textContent==='Workboard updates')versionModal();if(manual){notify(res.check_status==='ok'?(res.update_available?'A newer release is available':'You have the latest release'):'Could not check for updates',res.check_status!=='ok')}}
   catch(e){if(!sameScope(scope))return;state.version={...state.version,check_status:'error',update_available:false};render();if($('#modal').open&&$('#modal-heading')?.textContent==='Workboard updates')versionModal();if(manual)notify('Update check failed. No update was installed.',true)}
   finally{buttons.forEach(b=>{b.disabled=false;b.textContent='Check GitHub now'})}
 }
-function clearSensitiveState(){copyValues.clear();writeStore('workboard.project','');state.me=null;state.projects=[];state.tasks=[];state.events=[];state.workers=[];state.tokens=[];state.project='';state.selected='';state.stats={};state.version={};state.taskTotal=0;state.partial=false;state.last='';drawerEpoch++;if($('#task-drawer').open)$('#task-drawer').close();if($('#modal').open)$('#modal').close();$('#drawer-body').innerHTML='';$('#modal-body').innerHTML=''}
+function clearSensitiveState(){resetUpdatePolling();state.update={managed:false,can_install:false,state:'idle'};state.updateOffline=false;state.updateVerified=false;state.rollbackVerified=false;state.maintenancePending=false;state.updatePollExpired=false;state.updateNoticeDismissed=false;state.updateUnknownSince=0;state.updateRequestedVersion='';state.updateSubmitting=false;copyValues.clear();writeStore('workboard.project','');state.me=null;state.projects=[];state.tasks=[];state.events=[];state.workers=[];state.tokens=[];state.project='';state.selected='';state.stats={};state.version={};state.taskTotal=0;state.partial=false;state.last='';drawerEpoch++;if($('#task-drawer').open)$('#task-drawer').close();if($('#modal').open)$('#modal').close();$('#drawer-body').innerHTML='';$('#modal-body').innerHTML=''}
 function signout(){sessionEpoch++;loadEpoch++;state.busy=false;writeStore('workboard.token','');state.token='';state.error='';state.loading=false;clearSensitiveState();render();void refresh({initial:true})}
 async function handleSubmit(form){
   const btn=form.querySelector('button[type="submit"]'),err=form.querySelector('.dialog-error');
@@ -319,6 +460,9 @@ async function handleSubmit(form){
   if(btn)btn.disabled=true;if(err)err.hidden=true;
   const data=Object.fromEntries(new FormData(form).entries()),type=form.dataset.form,id=form.dataset.id;
   try{
+    if(type==='install-update'){await queueUpdate(String(form.dataset.version||''));return}
+    if(type==='cancel-update'){await cancelQueuedUpdate();return}
+    if(updateLocked()&&!['login','bootstrap'].includes(type))throw Error('Board changes are paused while a managed update is being resolved.');
     if(type==='login'){
       const token=String(data.token).trim();
       const me=await api('/me','GET',undefined,token);
@@ -369,11 +513,16 @@ document.addEventListener('click',async e=>{
   if(b.dataset.filterLane){state.status=state.status===b.dataset.filterLane?'':b.dataset.filterLane;render();return}
   const action=b.dataset.action||({refresh:'retry','create-task':'new-task','new-project':'new-project',signout:'signout',theme:'theme'}[b.id]);
   if(!action)return;
-  if(action==='retry'){void refresh({initial:true});return}
+  if(action==='retry'){if(updateLocked())void pollUpdate({manual:true});else void refresh({initial:true});return}
   if(action==='theme'){const theme=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=theme;setPref('workboard.theme',theme);return}
   if(action==='clear-filters'){state.query='';state.priority='';state.status='';render();return}
   if(action==='login'){loginModal();return}
   if(action==='signout'){signout();return}
+  if(action==='install-update'){updateModal();return}
+  if(action==='cancel-update'){cancelUpdateModal();return}
+  if(action==='refresh-update'){void pollUpdate({manual:true});return}
+  if(action==='dismiss-update'){if(!updateLocked()){state.updateNoticeDismissed=true;renderUpdateUI()}return}
+  if(updateLocked()&&['new-project','new-task','new-token','revoke-token','edit-task','approve','rework','toggle-hold','mark-ready','check-update'].includes(action)){notify('Board changes are paused while the update is being resolved.',true);return}
   if(action==='new-project'&&isAdmin()){projectModal();return}
   if(action==='new-task'&&canManage()&&state.project){taskModal();return}
   if(action==='new-token'&&isAdmin()){tokenModal();return}
@@ -395,7 +544,7 @@ document.addEventListener('click',async e=>{
 });
 document.addEventListener('change',e=>{
   switch(e.target.id){
-    case 'project-select':sessionEpoch++;state.project=e.target.value;writeStore('workboard.project',state.project);state.query='';state.priority='';state.status='';state.tasks=[];state.stats={};state.events=[];state.workers=[];if($('#task-drawer').open)$('#task-drawer').close();void refresh({initial:true});break;
+    case 'project-select':if(updateLocked()){renderNav();break}sessionEpoch++;state.project=e.target.value;writeStore('workboard.project',state.project);state.query='';state.priority='';state.status='';state.tasks=[];state.stats={};state.events=[];state.workers=[];if($('#task-drawer').open)$('#task-drawer').close();void refresh({initial:true});break;
     case 'priority-filter':state.priority=e.target.value;render();break;
     case 'status-filter':state.status=e.target.value;render();break;
     case 'auto-update':setPref('workboard.autoUpdate',e.target.checked?'yes':'no');notify(e.target.checked?'Daily release checks enabled':'Daily release checks disabled');break;
@@ -411,5 +560,4 @@ const theme=getPref('workboard.theme')||((window.matchMedia&&window.matchMedia('
 if(!['board','list'].includes(state.mode))state.mode='board';
 state.view=readView();
 void refresh({initial:true});
-setInterval(()=>{if(document.visibilityState==='visible'&&state.me&&!state.busy&&!$('#modal').open&&!$('#task-drawer').open)void refresh()},20000);
-
+setInterval(()=>{if(document.visibilityState==='visible'&&state.me&&!state.busy&&!updateLocked()&&!$('#modal').open&&!$('#task-drawer').open)void refresh()},20000);

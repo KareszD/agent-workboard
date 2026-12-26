@@ -267,6 +267,17 @@ class Board:
             if self._anchor is None:
                 c.close()
 
+    def active_lease_count(self) -> int:
+        """Read-only global lease count for the serialized maintenance drain."""
+        c = self._connect()
+        try:
+            return int(c.execute(
+                "SELECT count(*) FROM workboard_tasks WHERE status='in_progress' AND lease_expires>?",
+                (time.time(),),
+            ).fetchone()[0])
+        finally:
+            c.close()
+
     def _connect(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.db_path, timeout=10.0, isolation_level=None, uri=self._uri)
         c.row_factory = sqlite3.Row
@@ -888,6 +899,3 @@ class Board:
         if error is not None:
             raise error
         return result
-
-
-

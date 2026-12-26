@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import json
+import math
+import time
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -58,7 +61,59 @@ def publish_new(stage: Path, destination: Path) -> None:
     stage.unlink()
 
 
-def offline_restore(source: Path, target: Path, replace_existing: bool) -> Path | None:
+def guard_managed_restore(target: Path, offline_managed: bool) -> None:
+    """Fail closed while any supervisor may be mutating the target database."""
+    configured = os.environ.get("BOARD_MANAGED_DIR")
+    options = ([Path(configured)] if configured else []) + [
+        target.parent / ".workboard-updates", target.parent / "update",
+    ]
+    control = {"managed.json", "heartbeat.json", "current.json", ".managed-enabled",
+               "request.json", "quiesce.json", "quiesced.json", "cancel.json"}
+    seen = set()
+    for root in options:
+        if root.is_symlink():
+            raise ValueError("update state symlink is unsafe for offline restore")
+        root = root.resolve()
+        if root in seen:
+            continue
+        seen.add(root)
+        if not root.exists():
+            continue
+        if not root.is_dir():
+            raise ValueError("update state path is not a directory")
+        present = {p.name for p in root.iterdir()} & control
+        if not present:
+            if configured and root == Path(configured).resolve() and any(root.iterdir()):
+                raise ValueError("configured update state is nonempty but has no recognizable control marker")
+            continue
+        if {"request.json", "quiesce.json", "quiesced.json", "cancel.json"} & present:
+            raise ValueError("managed update/recovery is pending; settle it through the supervisor before restoring")
+        if not offline_managed:
+            raise ValueError("managed database restore requires supervisor stopped and explicit --offline-managed")
+        def read(name: str) -> dict:
+            path = root / name
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 16384:
+                raise ValueError("managed state incomplete or invalid; inspect recovery state")
+            raw = path.read_bytes()
+            if len(raw) > 16384:
+                raise ValueError("managed state too large")
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError("managed control file is invalid")
+            return data
+        marker, heartbeat = read("managed.json"), read("heartbeat.json")
+        instance = marker.get("instance_id")
+        timestamp = heartbeat.get("at")
+        if (not isinstance(instance, str) or not instance or heartbeat.get("instance_id") != instance
+                or type(timestamp) not in (int, float) or abs(timestamp) > 10**12 or not math.isfinite(timestamp)):
+            raise ValueError("managed heartbeat cannot be validated; inspect recovery state")
+        age = time.time() - timestamp
+        if age <= 15:
+            raise ValueError("managed supervisor heartbeat is still fresh; stop it and wait before restoring")
+
+
+def offline_restore(source: Path, target: Path, replace_existing: bool, offline_managed: bool = False) -> Path | None:
+    guard_managed_restore(target, offline_managed)
     if target.is_symlink() or source.resolve() == target.resolve():
         raise ValueError("source and destination must be different, no destination symlink")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -88,7 +143,7 @@ def offline_restore(source: Path, target: Path, replace_existing: bool) -> Path 
         stage.unlink(missing_ok=True)
 
 
-def compose_restore(backup: Path, target: str, replace_existing: bool) -> int:
+def compose_restore(backup: Path, target: str, replace_existing: bool, offline_managed: bool = False) -> int:
     if not backup.is_file():
         raise ValueError(f"backup not found: {backup}")
     posix_target = PurePosixPath(target)
@@ -107,6 +162,8 @@ def compose_restore(backup: Path, target: str, replace_existing: bool) -> int:
            "--confirm-stopped", "--volume-root", "/data"]
     if replace_existing:
         cmd.append("--replace-existing")
+    if offline_managed:
+        cmd.append("--offline-managed")
     with backup.open("rb") as data:
         return subprocess.run(cmd, cwd=root, stdin=data).returncode
 
@@ -118,6 +175,7 @@ def main() -> int:
     parser.add_argument("--compose", action="store_true", help="restore into the named Compose volume")
     parser.add_argument("--confirm-stopped", action="store_true", help="acknowledge the target service is stopped")
     parser.add_argument("--replace-existing", action="store_true", help="allow replacement after creating rollback copy")
+    parser.add_argument("--offline-managed", action="store_true", help="managed recovery only: supervisor stopped, no update pending, matching runtime/state")
     parser.add_argument("--volume-root", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not args.confirm_stopped:
@@ -126,7 +184,7 @@ def main() -> int:
         if args.compose:
             if args.backup == "-":
                 parser.error("--compose requires a backup file path")
-            return compose_restore(Path(args.backup), args.db or "/data/board.sqlite3", args.replace_existing)
+            return compose_restore(Path(args.backup), args.db or "/data/board.sqlite3", args.replace_existing, args.offline_managed)
         target = Path(args.db or os.environ.get("BOARD_DB", "data/board.sqlite3"))
         if args.volume_root and not target.resolve().is_relative_to(Path(args.volume_root).resolve()):
             raise ValueError("destination resolves outside the Compose volume")
@@ -141,7 +199,7 @@ def main() -> int:
                 source = source_tmp
             else:
                 source = Path(args.backup)
-            rollback = offline_restore(source, target, args.replace_existing)
+            rollback = offline_restore(source, target, args.replace_existing, args.offline_managed)
             print(f"Restored {target}")
             if rollback:
                 print(f"Previous database preserved at {rollback}")

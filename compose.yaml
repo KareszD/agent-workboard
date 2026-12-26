@@ -7,11 +7,14 @@ services:
       BOARD_HOST: 0.0.0.0
       BOARD_PORT: "8765"
       BOARD_UPDATE_CHECKS: "${BOARD_UPDATE_CHECKS:-on}"
+      BOARD_MANAGED_UPDATES: "${BOARD_MANAGED_UPDATES:-auto}"
+      BOARD_MANAGED_DIR: /data/update
     ports:
       - "127.0.0.1:${BOARD_PUBLIC_PORT:-8765}:8765"
     volumes:
       - board-data:/data
     restart: unless-stopped
+    stop_grace_period: 60s
     read_only: true
     tmpfs:
       - /tmp:rw,nosuid,noexec,size=32m,mode=1777

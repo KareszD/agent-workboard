@@ -32,9 +32,10 @@ interface.
 - **Your server, your data:** project-scoped agent tokens and a local SQLite
   database. Use Docker Compose or plain Python, without an AI-provider account.
 
-This is not an integrated agent runner, code sandbox, remote shell or automated
-deployment system. The board does not execute tasks, invoke models, inspect
-worker repositories, install updates, or confer permissions on the worker's host.
+This is not an integrated agent runner, code sandbox or remote shell. The board
+does not execute worker tasks, invoke models, inspect worker repositories or
+confer permissions on a worker's host. An optional managed supervisor can install
+only an explicitly approved official Workboard release.
 File-touch locks coordinate declared paths among cooperating clients; they are
 not filesystem enforcement.
 
@@ -45,13 +46,13 @@ not filesystem enforcement.
 Install Docker with a current Compose v2 release. Clone the repository and run:
 
 ```sh
-git clone --branch v0.1.0 https://github.com/KareszD/agent-workboard.git
+git clone --branch v0.2.0 https://github.com/KareszD/agent-workboard.git
 cd agent-workboard
 docker compose up -d --build --wait
 docker compose exec -T board python -m board init --name owner
 ```
 
-Use the published tag you intend to run (this guide corresponds to v0.1.0).
+Use the published tag you intend to run (this guide corresponds to v0.2.0).
 If your Compose lacks the `--wait` flag, upgrade Compose or check the health
 endpoint manually after starting.
 
@@ -68,6 +69,17 @@ The service runs as a non-root container user, with a named volume for all
 database state. It publishes only to the loopback interface. Later restarts and
 normal `docker compose down` preserve the volume; removing volumes deletes
 state and should not be an ordinary shutdown.
+
+**Want one-click web updates?** Enroll the managed supervisor when starting:
+
+```sh
+BOARD_MANAGED_UPDATES=on docker compose up -d --build --wait
+```
+
+On PowerShell, set `$env:BOARD_MANAGED_UPDATES = 'on'` before that command.
+After enrollment the default `auto` setting keeps the supervisor on future
+recreates. It is not necessary to repeat the opt-in each time. Complete the same
+one-time owner initialization only for a new empty database.
 
 If another process owns port 8765, use a different local port:
 
@@ -87,6 +99,16 @@ After cloning the repository, from its root:
 python -m board init --name owner
 python -m board serve
 ```
+
+For one-click web updates on a new native installation, start the supervisor
+instead of the plain serve command (do not run both):
+
+```sh
+python scripts/supervisor.py
+```
+
+The supervisor is your persistent launcher after enrollment. Continue starting
+it for this database instead of starting an older base server directly.
 
 Keep the server running in one terminal and open
 [http://127.0.0.1:8765](http://127.0.0.1:8765). Stop the native service with Ctrl+C.
@@ -136,18 +158,28 @@ Remove-Variable secret
 $env:BOARD_PROJECT = 'demo'
 ```
 
-Issue a separate project-scoped token for each worker. On the machine running the
-service:
+Issue a separate project-scoped token for each worker. The authenticated API
+works in both plain and managed modes; with the administrator credential and
+project environment configured above, use:
+
+```sh
+python boardctl.py token-create docs-worker --role agent
+```
+
+Alternatively, on the machine running a **plain (unmanaged)** service:
 
 ```sh
 python -m board token --name docs-worker --role agent --project demo
 ```
 
-For Docker, use:
+For plain Docker, use:
 
 ```sh
 docker compose exec -T board python -m board token --name docs-worker --role agent --project demo
 ```
+
+On an enrolled managed instance, use the API/CLI token operation above; direct
+DB token management is reserved for stopped, matching-release recovery.
 
 Give the worker its own token securely. Do not share the administrator token.
 The CLI also supports administrator-managed token operations; see
@@ -204,9 +236,11 @@ Do not place setup credentials in committed Compose or environment files.
 
 ## Backup and restore
 
-The service's backup command uses a consistent SQLite snapshot. You can take
-a backup while the service is running. Keep backups off the host when
-appropriate and protect them like the original database.
+The service's backup command uses a consistent SQLite snapshot. In a **plain**
+installation you can take a backup while the service runs. In **managed** mode,
+the supervisor performs its own pre-update backup; direct manual backups require
+it to be stopped and no update pending. Keep independent backup copies off the
+host when appropriate and protect them like the original database.
 
 Native setup:
 
@@ -221,23 +255,41 @@ docker compose exec -T board python -m board backup --output /data/workboard-bac
 docker compose cp board:/data/workboard-backup.sqlite3 ./workboard-backup.sqlite3
 ```
 
+For a managed native installation, stop the supervisor cleanly (not merely its
+child), allow the final heartbeat to become stale, then use:
+
+```sh
+python -m board backup --offline-managed --output managed-backup.sqlite3
+```
+
+For managed Compose, stop its service and wait until the heartbeat is stale
+(the guard refuses if it is still fresh or an update is pending):
+
+```sh
+docker compose stop board
+docker compose run --rm --no-deps -T board python -m board backup --offline-managed --output /data/managed-backup.sqlite3
+docker compose cp board:/data/managed-backup.sqlite3 ./managed-backup.sqlite3
+docker compose up -d --wait
+```
+
 Use a new backup filename each time. Backups contain task data and security
 state; treat them as sensitive. Tokens issued **after** a snapshot will not exist
 in that restored state, so keep an appropriate recovery copy of the owner's
 credential as of the snapshot.
 
-To restore a trusted backup created by your Workboard, stop every service process using that database. The helper validates
+To restore a trusted backup created by your Workboard, stop every service process using that database. If enrolled in managed mode, preserve its version/update state and follow the matching-runtime recovery guidance under Updates. The helper validates
 a SQLite backup, stages an independent copy, refuses accidental replacement and
 preserves the previous database when replacement is explicitly requested.
 
-Restore into a **fresh** native database from the checkout:
+Prefer restoring into a **fresh** native database in a separate recovery
+directory from any managed instance, using compatible source:
 
 ```sh
-python scripts/restore_db.py --backup workboard-backup.sqlite3 --db data/restored.sqlite3 --confirm-stopped
-python -m board serve --db data/restored.sqlite3
+python scripts/restore_db.py --backup workboard-backup.sqlite3 --db recovery/restored.sqlite3 --confirm-stopped
+python -m board serve --db recovery/restored.sqlite3
 ```
 
-Restore into the stopped Compose volume (portable binary input via Python):
+Restore into a stopped **plain** Compose volume (portable binary input via Python):
 
 ```sh
 docker compose stop board
@@ -245,7 +297,11 @@ python scripts/restore_db.py --compose --backup workboard-backup.sqlite3 --confi
 docker compose up -d --wait
 ```
 
-The replacement command preserves a time-stamped rollback SQLite file in the
+The managed restore guard also requires explicit `--offline-managed`, a
+stopped supervisor, stale heartbeat and no request/quiesce pending. In managed
+recovery do not blindly restart old or new runtime after manual restoration;
+match the DB snapshot to the selected application version and retained update
+state first. The replacement command preserves a time-stamped rollback SQLite file in the
 volume. If the target does not exist you can omit `--replace-existing`. If
 SQLite sidecars remain, do not delete them blindly; let the service shut down
 cleanly and investigate before restoring. This helper cannot make a database
@@ -258,43 +314,155 @@ view checks fixed, public metadata for this repository on sign-in/visit;
 the server caches the result (including failures) for twelve hours. There is
 also a manual check, which may reuse that cache. No background polling occurs
 without a signed-in owner visit, and the request sends no board token, project
-or task data. GitHub does see a normal HTTP request from the host. To entirely
+or task data. GitHub does see normal HTTPS requests from the host. To entirely
 disable outbound release checks, set `BOARD_UPDATE_CHECKS=off` before starting
 the native service or Compose; the UI still displays the installed version.
 
-**The board never installs updates or runs commands on your host.** It points
-to the [official releases](https://github.com/KareszD/agent-workboard/releases)
-and the operator chooses when to upgrade. Each stable release has a
-matching `VERSION` file and a `vX.Y.Z` tag.
+### One-time managed-mode enrollment
 
-### Upgrade a Git/Compose installation
+**Version 0.1.0 has notifications only.** It cannot gain the installer through
+its existing web UI. Upgrade it manually to **v0.2.0 once**, keeping the same DB
+and choosing managed mode below. New installations can select managed mode
+immediately. Plain native/Compose installations stay notification-only.
 
-1. Save a consistent backup as shown above and copy it somewhere private
-   outside the application volume. Record the current installed version.
-2. Check release notes for migration instructions. Use the same checkout path
-   and Compose project name so the named volume remains attached.
-3. Replace `vX.Y.Z` below with the **actual published stable tag** you choose:
+Managed mode runs an immutable, local supervisor that starts and monitors the
+application. It runs under your existing service user, without root, a Docker
+socket or arbitrary shell commands. It does not require or intentionally access agent checkouts; run it under a dedicated least-privilege service account (this is not a sandbox). The supervisor can replace
+only the Workboard application release in its dedicated writable update
+directory. Your SQLite database remains at its existing path.
+
+#### Existing v0.1.0 Docker installation
+
+From the same checkout directory and with the **same Compose project name**
+(`-p` or `COMPOSE_PROJECT_NAME`, if you used one) and port configuration:
+
+1. Ask workers to checkpoint and release active tasks; record the current
+   version, projects/tasks and any remaining lease holders.
+2. Take a consistent backup and copy it to a safe place outside the volume.
+   Choose a unique filename. Do **not** remove the named database volume.
 
 ```sh
+docker compose exec -T board python -m board backup --output /data/pre-v020.sqlite3
+docker compose cp board:/data/pre-v020.sqlite3 ./pre-v020.sqlite3
 docker compose stop board
 git fetch --tags
-git checkout vX.Y.Z
-docker compose up -d --build --wait
+git checkout v0.2.0
+BOARD_MANAGED_UPDATES=on docker compose up -d --build --wait
 ```
 
-Open the UI, confirm the installed version and verify your projects/tasks. If
-you have local tracked modifications, keep them in a separate branch and
-resolve conflicts intentionally rather than forcing checkout.
+For PowerShell set `$env:BOARD_MANAGED_UPDATES = 'on'` before the final
+Compose command. After enrollment the default `auto` setting resumes the
+supervisor on future Compose recreates, even without that environment variable.
+The named volume still holds `/data/board.sqlite3`; update state is isolated
+under `/data/update`. Do not run `docker compose down --volumes` or create a new
+project name. Open the UI, confirm **0.2.0**, compare the recorded projects and
+tasks, and verify your original administrator token and worker access. Never
+initialize a fresh owner over an existing database.
 
-### Upgrade a native Python installation
+If the setup fails, leave the original database/volume and backup intact;
+inspect service logs, do not delete the update state, and follow the recovery
+guidance below.
 
-Take the backup, stop the existing service cleanly, fetch and check out the
-chosen tag, then restart with `python -m board serve` using the same DB path.
-For a source archive, extract the tagged archive into a new directory and point
-the new process at the **absolute path** of your existing database. Keep your
-backup and the old source version. If rollback is required, restore a compatible
-pre-upgrade snapshot rather than simply running incompatible old code against
-the newer database.
+#### Existing native v0.1.0 installation
+
+Record the current **absolute** database path and set it explicitly; take the
+backup from the existing checkout before changing source. Ask workers to
+checkpoint/release and stop the old server cleanly. The example uses an existing
+`data/board.sqlite3` relative to the same checkout; substitute the actual path:
+
+```sh
+python -m board backup --db data/board.sqlite3 --output pre-v020.sqlite3
+# Stop the old server with Ctrl+C before checking out the new release.
+git fetch --tags
+git checkout v0.2.0
+python scripts/supervisor.py --db data/board.sqlite3
+```
+
+Use the same path for data, port and host afterward. The supervisor uses a
+dedicated DB-parent `.workboard-updates` directory by default; override it with
+`--state` or `BOARD_MANAGED_DIR` only if you choose a separate private writable
+directory. Once enrolled, restart using the supervisor rather than launching
+an older base `python -m board serve` directly against a possibly updated DB.
+Verify the UI version, your original credentials and project/task counts.
+For a source archive, extract the **tagged source archive**, not the
+runtime-only update ZIP, into a new directory and use your absolute original
+DB path; never copy your database into a public checkout.
+
+### One-click installation (managed mode only)
+
+1. Sign in with an **administrator** credential. When the dashboard reports an
+   eligible official stable update, choose the update action and confirm.
+   Agent credentials do not authorize an installation.
+2. The board enters a maintenance drain. New work claims are paused; active
+   workers must finish and submit/release their work, or checkpoint **and release**
+   their leases. Checkpointing alone does not clear a lease. Installation waits
+   until the active leases are cleared or expire; it does not forcibly mark
+   tasks done or overwrite active work. A queued request can be canceled before
+   the supervisor takes ownership.
+3. The supervisor downloads only the exact stable version from the fixed
+   official [GitHub releases](https://github.com/KareszD/agent-workboard/releases).
+   It checks the official asset SHA-256, archive manifest/version and compatible
+   supervisor API. No arbitrary download URL or custom command is accepted.
+4. After the graceful drain, the supervisor makes a consistent local database
+   backup, stops the old application, checks the candidate privately against a copy of the backup, and starts the verified candidate with the same
+   DB path. Expect a brief interruption. It checks startup health and the
+   installed version; on a failed candidate it attempts to restore the
+   pre-update database snapshot and restart the previous known release.
+5. The browser reconnects and reports the result. Check the installed version
+   and your projects/tasks, and review the maintenance status before assigning
+   new work.
+
+Updates **never install automatically**. If workers continue renewing leases,
+the request can remain queued; ask them to cooperate rather than killing their
+processes. Backup/rollback protects against a failed candidate startup, not
+every possible later application bug, malicious publisher, disk or power
+failure. Keep independent private backups and sufficient free storage.
+
+Each stable release has a matching `VERSION` file, `vX.Y.Z` tag, official
+`agent-workboard-vX.Y.Z.zip` runtime asset and `.zip.sha256` checksum. The
+runtime ZIP excludes the supervisor itself, Git history, local state and
+credentials. The immutable supervisor accepts its supported manifest API
+only. A future release needing a newer supervisor must show manual upgrade
+instructions; it cannot replace its own controller.
+
+The digest verifies the downloaded release against GitHub's published
+metadata; it does not independently prove a publisher is trustworthy. A managed
+install trusts the official repository's maintainers, release account security
+and the host. If you prefer to review source yourself, stay in plain mode and
+choose a verified tag manually.
+
+### Offline/manual upgrades and recovery
+
+For a plain Compose/native installation, or a release requiring a replacement
+supervisor, take an independent backup as above, stop the service cleanly,
+fetch/check out the chosen published tag, and rebuild/restart using the same
+database path. For a managed installation, preserve its entire private update
+state directory along with the database; a new base release may require
+specific supervisor migration instructions. Never simply launch an older base
+against a database upgraded by a newer application. Do not remove the persisted
+managed marker or switch a managed container to `off` to bypass a failed update:
+the launcher deliberately refuses such downgrades. Disabling checks with
+`BOARD_UPDATE_CHECKS=off` keeps the supervisor running without requesting new
+versions.
+
+For a failed update, first inspect the visible update state and server logs.
+A startup rollback should restart the previous release using its preserved
+snapshot. If the service cannot recover automatically, stop it and retain
+**both** update state and the original DB; use a trusted pre-update backup and
+matching release source to restore into a fresh DB as described above. Confirm
+data and credentials before replacing anything. Do not delete the retained
+release slots, update journal or rollback snapshots blindly.
+
+For hosts without outbound access, download the tagged source on a trusted
+machine, verify the expected release and transfer it by your usual secure
+process. The SHA-256 sidecar permits independent byte verification, but the
+runtime-only ZIP is not a replacement for the complete base installation.
+
+For day-to-day credential operations after a managed update, prefer the
+currently running browser/API and `boardctl.py`, rather than the immutable
+base image's local token-management commands. The base SQLite backup command
+remains available for offline managed snapshots after the supervisor is stopped
+and the explicit recovery flag is supplied.
 
 ## Develop and verify
 
@@ -302,6 +470,7 @@ the newer database.
 python -m unittest discover -s tests -v
 python -m board --help
 python boardctl.py --help
+python scripts/supervisor.py --help
 docker compose config --quiet
 ```
 

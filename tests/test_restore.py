@@ -72,6 +72,42 @@ class RestoreTests(unittest.TestCase):
             offline_restore(bad, self.target, False)
         self.assertFalse(self.target.exists())
 
+    def managed_state(self, age):
+        import json
+        import time
+        state = self.root / ".workboard-updates"
+        state.mkdir()
+        (state / "managed.json").write_text(json.dumps({"instance_id": "test-inst"}), encoding="utf-8")
+        (state / "heartbeat.json").write_text(json.dumps({"instance_id": "test-inst", "at": time.time() - age}), encoding="utf-8")
+        return state
+
+    def test_managed_restore_requires_offline_ack(self):
+        self.managed_state(60)
+        with self.assertRaises(ValueError):
+            offline_restore(self.backup, self.target, False)
+        self.assertIsNone(offline_restore(self.backup, self.target, False, offline_managed=True))
+        self.assertEqual(read_label(self.target), "snapshot")
+
+    def test_fresh_managed_heartbeat_refuses_restore(self):
+        self.managed_state(1)
+        with self.assertRaises(ValueError):
+            offline_restore(self.backup, self.target, False, offline_managed=True)
+        self.assertFalse(self.target.exists())
+
+    def test_pending_managed_update_refuses_restore(self):
+        state = self.managed_state(60)
+        (state / "request.json").write_text("{}", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            offline_restore(self.backup, self.target, False, offline_managed=True)
+        self.assertFalse(self.target.exists())
+
+    def test_invalid_managed_heartbeat_refuses_restore(self):
+        state = self.managed_state(60)
+        (state / "heartbeat.json").write_text("{}", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            offline_restore(self.backup, self.target, False, offline_managed=True)
+        self.assertFalse(self.target.exists())
+
     def test_same_file_rejected(self):
         with self.assertRaises(ValueError):
             offline_restore(self.backup, self.backup, True)

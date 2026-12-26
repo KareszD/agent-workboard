@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.0
+
+- Explicitly enrolled native and Docker supervisor for administrator-triggered
+  one-click official stable releases. Existing v0.1.0 users perform one manual
+  migration to v0.2.0; plain mode still offers notification-only updates.
+- Maintenance drain preserves active worker leases and blocks new claims until
+  safe handoff. Supervised restart uses the existing SQLite database, with a
+  consistent pre-update backup and startup-health rollback to the previous
+  release on supported candidate failure.
+- Deterministic runtime-only release ZIP and SHA-256 sidecar, manifest file
+  hashes and supervisor API compatibility checks. GitHub asset digests are
+  verified before a draft is made stable; the immutable base controller is
+  intentionally excluded from managed update archives.
+- Durable managed-mode enrollment in Compose and guards against launching a
+  stale immutable base or performing manual DB operations during an update.
+- README enrollment, maintenance, recovery, offline and versioning guidance.
+
+Installation remains administrator-triggered; there is no unattended
+installation, arbitrary remote execution or integrated agent runner. Managed
+mode trusts the official release publisher and retains an offline/manual path.
+
 ## 0.1.0
 
 First public version of a lightweight, self-hostable agent-first workboard.

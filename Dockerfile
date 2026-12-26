@@ -13,10 +13,10 @@ RUN groupadd --gid 10001 board \
 COPY --chown=10001:10001 board ./board
 COPY --chown=10001:10001 web ./web
 COPY --chown=10001:10001 boardctl.py LICENSE VERSION ./
-COPY --chown=10001:10001 scripts/restore_db.py ./scripts/restore_db.py
+COPY --chown=10001:10001 scripts/restore_db.py scripts/supervisor.py scripts/run_board.py ./scripts/
 
 USER 10001:10001
 VOLUME ["/data"]
 EXPOSE 8765
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=5 CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=2).close()"]
-CMD ["python", "-m", "board", "serve"]
+CMD ["python", "scripts/run_board.py"]

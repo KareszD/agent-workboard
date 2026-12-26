@@ -1,4 +1,4 @@
-# Only files needed to run the service may enter the image or build context.
+# Only runtime files may enter the base image or build context.
 **
 !board/
 !board/**
@@ -6,6 +6,8 @@
 !web/**
 !scripts/
 !scripts/restore_db.py
+!scripts/supervisor.py
+!scripts/run_board.py
 !boardctl.py
 !LICENSE
 !VERSION

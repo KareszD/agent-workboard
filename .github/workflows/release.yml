@@ -59,10 +59,12 @@ jobs:
           archive="dist/agent-workboard-$tag.zip"
           metadata="$(mktemp)"
           latest="$(mktemp)"
-          trap 'rm -f "$metadata" "$latest"' EXIT
+          release_list="$(mktemp)"
+          api_error="$(mktemp)"
+          trap 'rm -f "$metadata" "$latest" "$release_list" "$api_error"' EXIT
 
           # Do not let a rerun of an old tag downgrade the stable release.
-          if gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$latest" 2>/dev/null; then
+          if gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$latest" 2>"$api_error"; then
             python - "$latest" "$tag" <<'PY'
           import json, sys
           def semver(tag):
@@ -71,19 +73,60 @@ jobs:
           if semver(installed) > semver(sys.argv[2]):
               raise SystemExit('A later stable release already exists; refusing to replace latest.')
           PY
+          elif ! grep -q 'HTTP 404' "$api_error"; then
+            echo "Could not verify the latest release; refusing to publish."
+            exit 1
           fi
+
+          # GitHub's tag endpoint returns 404 for drafts. Authenticated listing
+          # includes drafts, so resolve the exact tag across all pages to its
+          # numeric release ID. Reject malformed or duplicate matches.
+          find_release_id() {
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --slurp > "$release_list" || return 1
+            python - "$release_list" "$tag" <<'PY'
+          import json, sys
+          pages = json.load(open(sys.argv[1]))
+          if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+              raise SystemExit('Malformed paginated release list')
+          releases = [item for page in pages for item in page]
+          if any(not isinstance(item, dict) for item in releases):
+              raise SystemExit('Malformed release entry')
+          matches = [item for item in releases if item.get('tag_name') == sys.argv[2]]
+          if len(matches) > 1:
+              raise SystemExit('More than one release matches the exact tag')
+          if matches:
+              release_id = matches[0].get('id')
+              if type(release_id) is not int or release_id <= 0:
+                  raise SystemExit('Invalid numeric release ID')
+              print(release_id)
+          PY
+          }
 
           # Never make a partial release visible. A new release stays a draft
           # while the two immutable assets are uploaded and verified.
-          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$metadata" 2>/dev/null; then
+          release_id="$(find_release_id)"
+          if [ -z "$release_id" ]; then
             gh release create "$tag" "$archive" "$archive.sha256" --repo "$GITHUB_REPOSITORY" \
               --verify-tag --draft --title "Agent Workboard ${tag#v}" --generate-notes
+            for attempt in 1 2 3 4 5; do
+              release_id="$(find_release_id)"
+              if [ -n "$release_id" ]; then
+                break
+              fi
+              sleep 3
+            done
           fi
-          # Existing draft or release is never clobbered. Wait briefly for
-          # GitHub's uploaded asset digests; fail safely on mismatch or absence.
+          if [ -z "$release_id" ]; then
+            echo "Could not find the exact draft; it stays unpublished."
+            exit 1
+          fi
+
+          # Existing draft or release is never clobbered. Query the numeric ID,
+          # not the unpublished tag endpoint, while waiting for asset digests.
           verified=0
           for attempt in 1 2 3 4 5; do
-            if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$metadata" \
+            if gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$metadata" \
+               && python -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['id']==int(sys.argv[2]) and type(d['draft']) is bool" "$metadata" "$release_id" \
                && python scripts/verify_release_metadata.py --metadata "$metadata" --archive "$archive" --tag "$tag"; then
               verified=1
               break
@@ -95,8 +138,24 @@ jobs:
             exit 1
           fi
           if python -c "import json,sys; raise SystemExit(0 if json.load(open(sys.argv[1]))['draft'] else 1)" "$metadata"; then
-            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft=false --latest
+            # Publish the same verified release object; no tag-name lookup or
+            # asset modification is needed at this point.
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+              -F draft=false -f make_latest=true > "$metadata"
           fi
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$metadata"
-          python scripts/verify_release_metadata.py --metadata "$metadata" --archive "$archive" --tag "$tag"
-          python -c "import json,sys; assert json.load(open(sys.argv[1]))['draft'] is False" "$metadata"
+
+          # Only after publication is the tag endpoint expected to work.
+          verified=0
+          for attempt in 1 2 3 4 5; do
+            if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$metadata" \
+               && python -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['id']==int(sys.argv[2]) and d['draft'] is False" "$metadata" "$release_id" \
+               && python scripts/verify_release_metadata.py --metadata "$metadata" --archive "$archive" --tag "$tag"; then
+              verified=1
+              break
+            fi
+            sleep 3
+          done
+          if [ "$verified" != 1 ]; then
+            echo "Published release readback failed; inspect the verified release ID."
+            exit 1
+          fi

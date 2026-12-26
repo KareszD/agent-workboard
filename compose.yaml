@@ -1,0 +1,23 @@
+services:
+  board:
+    build: .
+    image: agent-workboard:local
+    environment:
+      BOARD_DB: /data/board.sqlite3
+      BOARD_HOST: 0.0.0.0
+      BOARD_PORT: "8765"
+      BOARD_UPDATE_CHECKS: "${BOARD_UPDATE_CHECKS:-on}"
+    ports:
+      - "127.0.0.1:${BOARD_PUBLIC_PORT:-8765}:8765"
+    volumes:
+      - board-data:/data
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,noexec,size=32m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+volumes:
+  board-data:

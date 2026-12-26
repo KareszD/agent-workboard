@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Workboard — an agent-first project operations board.">
+  <title>Workboard</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="shell">
+    <aside class="sidebar" aria-label="Workspace navigation">
+      <a class="brand" href="#board" aria-label="Workboard home">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="M7 10.5h8v11H7zM18 7h7v7h-7zM18 17.5h7v7h-7z" fill="currentColor"/><path d="M15 16h3M21.5 14v3.5" stroke="currentColor" stroke-width="2"/></svg></span>
+        <span>workboard<span class="brand-dot">.</span></span>
+      </a>
+      <div class="workspace">
+        <label for="project-select" class="micro-label">Project</label>
+        <div class="project-control"><span class="project-icon" aria-hidden="true">W</span><select id="project-select" aria-label="Active project"><option>Loading workspace…</option></select></div>
+        <button id="new-project" class="subtle project-new" type="button" hidden>＋ New project</button>
+      </div>
+      <div class="nav-group">
+        <p class="micro-label">Workspace</p>
+        <nav class="navigation" aria-label="Main views">
+          <button type="button" data-view="board" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" fill="none"/><path d="M9 4v16m6-16v16" fill="none"/></svg> Work queue <span id="nav-count" class="nav-count"></span></button>
+          <button type="button" data-view="review"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 3h8v3h3v15H5V6h3z" fill="none"/><path d="m8 13 3 3 5-6" fill="none"/></svg> Review inbox <span id="review-count" class="nav-count"></span></button>
+          <button type="button" data-view="agents"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3" fill="none"/><path d="M12 8V4m-2 0h4m-5 9h.01m6 0h.01M9 17h6" fill="none"/></svg> Agents</button>
+          <button type="button" data-view="activity"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4" fill="none"/></svg> Activity</button>
+        </nav>
+      </div>
+      <div class="nav-group">
+        <p class="micro-label">Manage</p>
+        <nav class="navigation" aria-label="Configuration">
+          <button type="button" data-view="setup"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18" fill="none"/></svg> Agent setup</button>
+        </nav>
+      </div>
+      <div class="sidebar-footer">
+        <div class="server-status"><span class="pulse-dot" id="server-dot"></span><span id="server-label">Connecting…</span></div>
+        <div class="sidebar-actions">
+          <button class="icon-btn" id="theme" type="button" title="Toggle color theme" aria-label="Toggle color theme"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 15.4A9 9 0 0 1 8.6 4a9 9 0 1 0 11.4 11.4Z" fill="none"/></svg></button>
+          <button class="subtle" id="signout" type="button" hidden>Sign out</button>
+          <span class="footer-tag">SELF-HOSTED</span>
+        </div>
+      </div>
+    </aside>
+    <main class="main" id="main">
+      <header class="topbar">
+        <div class="breadcrumbs"><span id="workspace-name">Workspace</span><span aria-hidden="true">/</span><strong id="breadcrumb-view">Work queue</strong></div>
+        <div class="top-actions">
+          <span class="update-label" id="last-update">Connecting</span>
+          <button class="icon-btn" id="refresh" type="button" aria-label="Refresh" title="Refresh"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 7m2-13v6h-6" fill="none"/></svg></button>
+          <button class="button primary" id="create-task" type="button"><span aria-hidden="true">＋</span><span>New task</span></button>
+        </div>
+      </header>
+      <div id="view" class="content" aria-busy="true">
+        <section class="page-heading"><div><p class="eyebrow"><span class="pulse-dot"></span> Operations</p><h1>Work queue</h1><p class="description">Loading your workspace…</p></div></section>
+        <div class="stats-grid skeleton-grid" aria-hidden="true"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
+        <div class="panel loading-panel" role="status">Connecting to Workboard…</div>
+      </div>
+    </main>
+  </div>
+  <dialog id="task-drawer" class="drawer" aria-labelledby="drawer-heading"><div id="drawer-body" class="drawer-body"></div></dialog>
+  <dialog id="modal" class="modal" aria-labelledby="modal-heading"><div id="modal-body" class="modal-body"></div></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <noscript><div class="noscript">Workboard requires JavaScript. You can still manage work using the agent CLI.</div></noscript>
+</body>
+</html>
+

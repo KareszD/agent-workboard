@@ -1,0 +1,415 @@
+'use strict';
+const API='/api/v1';
+const $=s=>document.querySelector(s);
+const h=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const arr=v=>Array.isArray(v)?v:[];
+const obj=v=>v && typeof v==='object'&&!Array.isArray(v)?v:{};
+const readStore=(key)=>{try{return sessionStorage.getItem(key)||''}catch{return ''}};
+const writeStore=(key,value)=>{try{value?sessionStorage.setItem(key,value):sessionStorage.removeItem(key)}catch{}};
+const getPref=(key)=>{try{return localStorage.getItem(key)||''}catch{return ''}};
+const setPref=(key,val)=>{try{localStorage.setItem(key,val)}catch{}};
+const views={board:'Work queue',review:'Review inbox',agents:'Agents',activity:'Activity',setup:'Agent setup'};
+const state={token:readStore('workboard.token'),me:null,health:{},projects:[],project:'',tasks:[],stats:{},workers:[],events:[],tokens:[],version:{},view:'board',mode:getPref('workboard.mode')||((window.matchMedia&&window.matchMedia('(max-width:760px)').matches)?'list':'board'),query:'',priority:'',status:'',error:'',loading:true,selected:'',last:'',busy:false};
+const copyValues=new Map();
+let toastTimer;
+let loadEpoch=0;
+let sessionEpoch=0;
+let drawerEpoch=0;
+function currentScope(){return {project:state.project,token:state.token,epoch:sessionEpoch}}
+function sameScope(scope){return scope.project===state.project&&scope.token===state.token&&scope.epoch===sessionEpoch}
+function notify(message,error=false){const t=$('#toast');t.textContent=message;t.className='toast show'+(error?' error':'');clearTimeout(toastTimer);toastTimer=setTimeout(()=>{t.className='toast'},4500)}
+function projectPath(path=''){return '/projects/'+encodeURIComponent(state.project)+path}
+function taskPath(id,path=''){return projectPath('/tasks/'+encodeURIComponent(id)+path)}
+function canManage(){return ['admin','owner'].includes(state.me?.role)}
+function isAdmin(){return state.me?.role==='admin'}
+function taskById(id){return state.tasks.find(t=>t.id===id)}
+function currentProject(){return state.projects.find(p=>p.id===state.project)}
+function splitCsv(s){return String(s||'').split(/[\n,]+/).map(x=>x.trim()).filter(Boolean)}
+function unique(v){return [...new Set(v)]}
+function asDate(v){if(v===null||v===undefined||v==='')return null;const n=typeof v==='number'&&v<1e12?v*1000:v;const d=new Date(n);return isNaN(d.getTime())?null:d}
+function formatDate(v){const d=asDate(v);return d?new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'}).format(d):'—'}
+function ago(v){const d=asDate(v);if(!d)return '—';const s=Math.max(0,Math.floor((Date.now()-d.getTime())/1000));if(s<60)return 'just now';if(s<3600)return Math.floor(s/60)+'m ago';if(s<86400)return Math.floor(s/3600)+'h ago';return Math.floor(s/86400)+'d ago'}
+function leaseText(v){const d=asDate(v);if(!d)return 'No expiry reported';const s=Math.ceil((d.getTime()-Date.now())/1000);if(s<=0)return 'Lease expired';if(s<60)return 'Lease ends in '+s+'s';if(s<3600)return 'Lease ends in '+Math.ceil(s/60)+'m';return 'Lease ends in '+Math.ceil(s/3600)+'h'}
+function pretty(v){if(v===null||v===undefined)return '';if(typeof v==='string')return v;return JSON.stringify(v,null,2)}
+function icon(name){const paths={search:'<circle cx="10.5" cy="10.5" r="6.5" fill="none"/><path d="m16 16 4 4" fill="none"/>',grid:'<rect x="3" y="4" width="18" height="16" rx="2" fill="none"/><path d="M9 4v16m6-16v16" fill="none"/>',table:'<rect x="3" y="4" width="18" height="16" rx="2" fill="none"/><path d="M3 9h18M3 14h18M9 4v16" fill="none"/>',close:'<path d="m6 6 12 12M18 6 6 18" fill="none"/>',check:'<path d="m5 12 4 4 10-10" fill="none"/>',link:'<path d="m10 14 4-4M7.5 16.5l-1 1a4 4 0 0 1-5.7-5.7l5-5a4 4 0 0 1 5.7 0m5 11.4a4 4 0 0 1-5.7 0m.7-12.4 1-1a4 4 0 0 1 5.7 5.7l-4.5 4.5" fill="none"/>'};return '<svg aria-hidden="true" viewBox="0 0 24 24">'+(paths[name]||'')+'</svg>'}
+function button(label,attrs='',cls='button'){return '<button type="button" class="'+cls+'" '+attrs+'>'+label+'</button>'}
+function badge(txt,style=''){return '<span class="badge '+h(style)+'">'+h(txt)+'</span>'}
+function avatar(name){return '<span class="avatar" aria-hidden="true">'+h(String(name||'?').trim().slice(0,2).toUpperCase())+'</span>'}
+function workerLabel(name){return name?'<span class="worker-label">'+avatar(name)+h(name)+'</span>':'<span class="muted">Unassigned</span>'}
+function safeExternal(v){try{const u=new URL(String(v));return u.protocol==='https:'&&['github.com','www.github.com'].includes(u.hostname.toLowerCase())?u.href:''}catch{return ''}}
+function actionKey(){if(typeof crypto.randomUUID==='function')return crypto.randomUUID();return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')}
+async function api(path,method='GET',body,token=state.token){
+  const headers={'Accept':'application/json'};
+  if(token)headers.Authorization='Bearer '+token;
+  if(body!==undefined)headers['Content-Type']='application/json';
+  if(method!=='GET'&&method!=='HEAD')headers['Idempotency-Key']=actionKey();
+  const init={method,headers,cache:'no-store',credentials:'omit'};
+  if(body!==undefined)init.body=JSON.stringify(body);
+  if(typeof AbortSignal.timeout==='function')init.signal=AbortSignal.timeout(16000);
+  let response;try{response=await fetch(API+path,init)}catch(e){if(method!=='GET'&&method!=='HEAD')throw new Error('The request outcome is unknown. Refresh current board or token state before retrying.');throw e}
+  let data;
+  try{data=await response.json()}catch{data={}}
+  if(!response.ok){const e=new Error(typeof data.error==='string'?data.error:(data.message||data.detail||('Request failed ('+response.status+')')));e.status=response.status;throw e}
+  return data;
+}
+function tokenValue(key,value){copyValues.set(key,String(value));return key}
+async function clipboard(key){const v=copyValues.get(key);if(!v)return;try{await navigator.clipboard.writeText(v);notify('Copied to clipboard')}catch{const t=document.createElement('textarea');t.value=v;t.setAttribute('readonly','');const d=$('#modal').open?$('#modal-body'):document.body;d.appendChild(t);t.select();const ok=document.execCommand('copy');t.remove();notify(ok?'Copied to clipboard':'Select and copy the text manually',!ok)}}
+function codeBlock(value,key){tokenValue(key,value);return '<div class="code-wrap"><pre>'+h(value)+'</pre>'+button('Copy','data-copy="'+h(key)+'"','button copy')+'</div>'}
+function statusLabel(s){return {ready:'Ready',active:'In progress',in_progress:'In progress',review:'Review',playtest:'Needs playtest',done:'Done',blocked:'Blocked',cancelled:'Cancelled'}[s]||String(s||'Unknown')}
+function blockedReasons(t){return arr(t.blocked_by).map(x=>typeof x==='string'?x:(x.reason||x.message||pretty(x))).filter(Boolean)}
+function lane(t){if(['active','in_progress'].includes(t.status))return 'active';if(['review','playtest'].includes(t.status))return 'review';if(t.status==='done'||t.status==='cancelled')return 'done';if(t.status==='blocked'||t.owner_hold||t.claimable===false||blockedReasons(t).length)return 'blocked';return 'ready'}
+const lanes=[['ready','Ready','Eligible to claim','→'],['active','In progress','Currently claimed','●'],['review','Review','Human approval','✓'],['blocked','Blocked','Needs intervention','!'],['done','Done','Completed','↗']];
+function heading(eyebrow,title,description,actions=''){return '<section class="page-heading"><div><p class="eyebrow"><span class="pulse-dot"></span>'+h(eyebrow)+'</p><h1>'+h(title)+'</h1><p class="description">'+h(description)+'</p></div>'+(actions?'<div class="heading-actions">'+actions+'</div>':'')+'</section>'}
+function empty(title,description,action='',error=false){return '<div class="panel empty'+(error?' error':'')+'"><div class="empty-symbol" aria-hidden="true">'+(error?'!':'◈')+'</div><h2>'+h(title)+'</h2><p>'+h(description)+'</p>'+action+'</div>'}
+function setView(view){if(!Object.hasOwn(views,view))view='board';state.view=view;state.query='';state.priority='';state.status='';history.replaceState(null,'','#'+view);render();void refreshSupplement()}
+function readView(){const v=location.hash.slice(1);return Object.hasOwn(views,v)?v:'board'}
+function setConnected(connected){const dot=$('#server-dot');dot.className='pulse-dot'+(connected?'':' offline');$('#server-label').textContent=connected?'Server connected':'Connection unavailable'}
+function renderNav(){
+  document.querySelectorAll('[data-view]').forEach(v=>{if(v.dataset.view===state.view)v.setAttribute('aria-current','page');else v.removeAttribute('aria-current')});
+  const project=currentProject(),select=$('#project-select');
+  select.innerHTML=state.projects.length?state.projects.map(p=>'<option value="'+h(p.id)+'"'+(p.id===state.project?' selected':'')+'>'+h(p.name||p.id)+'</option>').join(''):'<option value="">No project</option>';
+  select.disabled=!state.projects.length;
+  $('.project-icon').textContent=String(project?.name||'W').slice(0,1).toUpperCase();
+  $('#workspace-name').textContent=project?.name||'Workspace';
+  $('#breadcrumb-view').textContent=views[state.view];
+  $('#nav-count').textContent=state.tasks.filter(t=>lane(t)==='ready').length||'';
+  $('#review-count').textContent=state.tasks.filter(t=>lane(t)==='review').length||'';
+  $('#new-project').hidden=!isAdmin();
+  $('#create-task').disabled=!(canManage()&&state.project);
+  $('#signout').hidden=!state.me;
+  $('#last-update').textContent=state.last?'Updated '+ago(state.last):'Not synced';
+  const installed=state.version.installed_version||state.version.version||state.health.version||'';$('.footer-tag').textContent=installed?String(installed):'SELF-HOSTED';$('.footer-tag').title='Installed Workboard version';
+}
+function versionStatus(){
+  const v=state.version;
+  const installed=v.installed_version||v.version||state.health.version||'Unknown';
+  let check=v.check_status||v.status||'not_checked';
+  if(v.update_available===true&&['ok','success','available'].includes(check)){
+    const url=safeExternal(v.release_url);
+    return '<div class="version-banner" role="status"><div><strong>Update available</strong> <span class="muted">'+h(v.latest_version||'new release')+' · installed '+h(installed)+'</span></div><div class="action-row">'+(url?'<a class="button" href="'+h(url)+'" target="_blank" rel="noopener noreferrer">Release notes &amp; update instructions</a>':'')+button('Details','data-action="version-details"')+'</div></div>';
+  }
+  return '';
+}
+function render(){
+  renderNav();
+  const view=$('#view');view.setAttribute('aria-busy',String(state.loading));view.innerHTML='';
+  if(state.loading){view.innerHTML=heading('Operations',views[state.view],'Connecting to your workspace…')+'<div class="stats-grid skeleton-grid" aria-hidden="true">'+('<div class="skeleton"></div>'.repeat(5))+'</div><div class="panel loading-panel" role="status">Loading…</div>';return}
+  if(state.error){view.innerHTML=heading('Operations',views[state.view],'Your workspace could not be loaded.')+empty('Unable to connect',state.error,button('Retry','data-action="retry"','button primary'),true);return}
+  if(!state.me){view.innerHTML=heading('Operations','Welcome to Workboard','Sign in to manage your agent workspace.')+empty('Connect your workspace','Enter your admin or project token, or initialize a new self-hosted board.',button('Connect','data-action="login"','button primary'));return}
+  if(!state.project&&state.view!=='setup'){view.innerHTML=versionStatus()+heading('Workspace','Create your first project','Projects keep agents, tasks and work history isolated.')+empty('No projects yet',canManage()?'Create a project to start coordinating your agents.':'Ask an administrator to grant access to a project.',isAdmin()?button('Create project','data-action="new-project"','button primary'):'');return}
+  const map={board:renderBoard,review:renderReview,agents:renderAgents,activity:renderActivity,setup:renderSetup};
+  view.innerHTML=versionStatus()+map[state.view]();
+}
+function renderStats(){
+  let counts={};for(const [key] of lanes)counts[key]=state.tasks.filter(t=>lane(t)===key).length;
+  if(state.partial){const s=obj(state.stats),st=obj(s.by_status);counts.ready=s.ready_unlocked??counts.ready;counts.active=st.in_progress??st.active??s.active_leases??counts.active;counts.review=(st.review||0)+(st.playtest||0);counts.blocked=s.blocked??counts.blocked;counts.done=(st.done||0)+(st.cancelled||0)}
+  return '<div class="stats-grid">'+lanes.map(([key,label,help,symbol])=>'<button class="stat" type="button" data-filter-lane="'+key+'" aria-pressed="'+(state.status===key)+'"><span class="stat-top">'+h(label)+'<span class="stat-icon '+key+'" aria-hidden="true">'+h(symbol)+'</span></span><strong class="stat-value">'+counts[key]+'</strong><span class="stat-help">'+h(help)+'</span></button>').join('')+'</div>';
+}
+function matches(t){
+  if(state.priority&&t.priority!==state.priority)return false;
+  if(state.status&&lane(t)!==state.status)return false;
+  if(state.query){const q=state.query.toLowerCase();const c=[t.id,t.title,t.description,t.feature,t.kind,t.claim?.worker,...arr(t.touches),...arr(t.depends_on)].join(' ').toLowerCase();if(!c.includes(q))return false}
+  return true;
+}
+function filteredTasks(){return state.tasks.filter(matches).sort((a,b)=>{if(lane(a)==='done'&&lane(b)==='done')return String(b.updated_at||'').localeCompare(String(a.updated_at||''));return String(a.priority||'P2').localeCompare(String(b.priority||'P2'))||String(a.id).localeCompare(String(b.id),undefined,{numeric:true})})}
+function renderToolbar(){
+  const options=(values,current)=>values.map(([value,label])=>'<option value="'+value+'"'+(value===current?' selected':'')+'>'+h(label)+'</option>').join('');
+  return '<div class="toolbar"><div class="filters"><label class="search">'+icon('search')+'<input id="task-search" type="search" value="'+h(state.query)+'" placeholder="Search title, ID, files…" aria-label="Search tasks"></label><select class="filter" id="priority-filter" aria-label="Priority filter">'+options([['','All priorities'],['P0','P0 · Critical'],['P1','P1 · High'],['P2','P2 · Normal'],['P3','P3 · Low']],state.priority)+'</select><select class="filter" id="status-filter" aria-label="Work state filter">'+options([['','All states'],...lanes.map(([k,l])=>[k,l])],state.status)+'</select>'+(state.query||state.priority||state.status?button('Clear','data-action="clear-filters"','subtle'):'')+'</div><div class="segments" role="group" aria-label="Task layout">'+button(icon('grid')+'Board','data-mode="board" aria-pressed="'+(state.mode==='board')+'"','')+button(icon('table')+'List','data-mode="list" aria-pressed="'+(state.mode==='list')+'"','')+'</div></div>';
+}
+function reasonChip(t){const reasons=blockedReasons(t);if(t.owner_hold)return badge('Owner hold','blocked');if(reasons.length)return '<span class="badge blocked" title="'+h(reasons.join('\n'))+'">'+h(reasons[0].length>52?reasons[0].slice(0,49)+'…':reasons[0])+'</span>';if(t.status==='blocked')return badge('Blocked','blocked');return ''}
+function card(t){
+  const deps=arr(t.depends_on).length,locks=arr(t.touches).length,cl=obj(t.claim),worker=cl.worker;
+  return '<button class="task-card" type="button" data-task="'+h(t.id)+'"><span class="card-meta"><span class="task-id">'+h(t.id)+'</span>'+badge(t.priority||'P2',String(t.priority||'P2').toLowerCase())+'</span><span class="task-title">'+h(t.title)+'</span>'+(t.feature?'<span class="card-note">'+h(t.feature)+'</span>':'')+'<span class="card-bottom">'+(t.model_hint?badge(t.model_hint):'')+(deps?badge(deps+' dep'+(deps===1?'':'s')):'')+(locks?badge(locks+' file'+(locks===1?'':'s')):'')+(t.status==='playtest'?badge('Needs playtest','review'):'')+reasonChip(t)+'</span>'+(worker?'<span class="card-note">'+workerLabel(worker)+' · '+h(leaseText(cl.lease_expires))+'</span>':'')+'</button>';
+}
+function taskTable(tasks){
+  return '<div class="panel table-wrap"><table class="task-table tasks-list"><thead><tr><th scope="col">ID</th><th scope="col">Task</th><th scope="col">Priority</th><th scope="col">State</th><th scope="col">Worker</th><th scope="col">Updated</th></tr></thead><tbody>'+tasks.map(t=>'<tr><td>'+h(t.id)+'</td><td><button class="table-title" type="button" data-task="'+h(t.id)+'">'+h(t.title)+'</button></td><td>'+badge(t.priority||'P2',String(t.priority||'P2').toLowerCase())+'</td><td>'+badge(lane(t)==='blocked'?'Blocked':statusLabel(t.status),lane(t))+' '+reasonChip(t)+'</td><td>'+workerLabel(t.claim?.worker)+'</td><td title="'+h(formatDate(t.updated_at))+'">'+h(ago(t.updated_at))+'</td></tr>').join('')+'</tbody></table></div>';
+}
+function renderBoard(){
+  const filtered=filteredTasks(),total=state.tasks.length;
+  return heading('Project operations','Work queue',currentProject()?.description||'See what agents can claim, what is blocked, and what needs your review.',button('Agent setup','data-view-link="setup"'))+renderStats()+renderToolbar()+(state.partial?'<p class="notice">Showing '+total+' retrieved tasks of '+h(state.taskTotal)+' reported by the server. Filters apply to retrieved tasks only.</p>':'')+'<p class="count-label" aria-live="polite">'+filtered.length+' of '+total+' task'+(total===1?'':'s')+'</p>'+
+    (!filtered.length?empty(total?'No matching tasks':'Your queue is empty',total?'Try a different search or filter.':'Create your first task with clear acceptance criteria, then let an agent claim it.',total?button('Clear filters','data-action="clear-filters"','button primary'):canManage()?button('Create task','data-action="new-task"','button primary'):''):state.mode==='list'?taskTable(filtered):'<div class="board" aria-label="Task board">'+lanes.filter(([key])=>!state.status||state.status===key).map(([key,label])=>{const tasks=filtered.filter(t=>lane(t)===key);return '<section class="column" aria-label="'+h(label)+'"><header class="column-head"><span class="lane-dot '+key+'" aria-hidden="true"></span>'+h(label)+'<span class="lane-count">'+tasks.length+'</span></header><div class="cards">'+(tasks.length?tasks.map(card).join(''):'<div class="column-empty">No tasks</div>')+'</div></section>'}).join('')+'</div>');
+}
+function renderReview(){const tasks=state.tasks.filter(t=>lane(t)==='review').sort((a,b)=>String(a.updated_at).localeCompare(String(b.updated_at)));return heading('Human checkpoint','Review inbox','Agents submit completed work with evidence. Approve only after reviewing the acceptance criteria.')+(tasks.length?taskTable(tasks):empty('Nothing awaits review','Submitted tasks will appear here. No work is approved automatically.',button('Back to queue','data-view-link="board"')))}
+
+
+function renderAgents(){
+  const workers=state.workers;
+  return heading('Agent fleet','Agents','Monitor authoritative claims and lease health. Only an unexpired lease represents active work.',button('Connect an agent','data-view-link="setup"','button primary'))+
+    (workers.length?'<div class="agent-grid">'+workers.map(w=>{
+      const name=w.name||w.worker||w.agent||'Unknown worker';
+      const claims=arr(w.claims||w.tasks);const claim=claims.length?claims[0]:w;
+      const taskId=claim.task_id||claim.task?.id||(typeof claim.task==='string'?claim.task:'')||w.task_id||w.current_task||arr(w.active_tasks)[0]||'';
+      const expiry=claim.lease_expires||w.lease_expires;
+      const expires=asDate(expiry),active=Boolean(expires&&expires.getTime()>Date.now());
+      const heartbeat=claim.heartbeat||w.heartbeat||w.last_seen;
+      return '<article class="panel agent-card"><div class="agent-top"><span class="worker-label">'+avatar(name)+'<span><span class="agent-name">'+h(name)+'</span><span class="agent-info"> · '+h(heartbeat?'Heartbeat '+ago(heartbeat):'Heartbeat not reported')+'</span></span></span>'+badge(active?'Active lease':expiry?'Expired lease':'No active lease',active?'active':expiry?'blocked':'')+'</div><div class="agent-task"><div><strong>'+h(taskId||'No current task')+'</strong><div class="agent-info">'+h(leaseText(expiry))+'</div></div>'+(taskId&&taskById(String(taskId))?button('Open task','data-task="'+h(taskId)+'"'):'')+'</div></article>'
+    }).join('')+'</div>':empty('No agents have claimed work','Workers appear here once they claim an eligible task using the API or CLI.',button('Agent setup','data-view-link="setup"','button primary')));
+}
+function eventHtml(events){
+  return '<ul class="activity-list">'+events.map(event=>{
+    const action=event.type||event.event||event.action||'Event',actor=event.actor||event.worker||event.name||'System',id=event.task_id||event.task||event.entity_id||'';
+    const details=event.note||event.message||event.summary||event.body||event.details||event.data||event.payload;
+    const when=event.created_at||event.timestamp||event.ts||event.at;
+    return '<li><span class="event-marker" aria-hidden="true">↳</span><div class="activity-copy"><div class="event-title">'+h(actor)+' · '+h(String(action).replace(/[_-]/g,' '))+(id&&taskById(String(id))?' · <button class="subtle" type="button" data-task="'+h(id)+'">'+h(id)+'</button>':id?' · '+h(id):'')+'</div>'+(details?'<p class="event-detail">'+h(pretty(details))+'</p>':'')+'</div><time class="event-time" title="'+h(formatDate(when))+'">'+h(ago(when))+'</time></li>';
+  }).join('')+'</ul>';
+}
+function renderActivity(){return heading('Audit trail','Activity','A chronological record of task changes, claims, submissions and human decisions.')+
+  (state.events.length?'<div class="panel">'+eventHtml(state.events)+'</div>':empty('No activity yet','New task and agent events will be recorded here.'))}
+function versionPanel(){
+  const v=state.version,installed=v.installed_version||v.version||state.health.version||'Unknown',checked=v.check_status||v.status||'not_checked',latest=v.latest_version||'Not checked';
+  const enabled=getPref('workboard.autoUpdate')!=='no'&&checked!=='disabled',url=safeExternal(v.release_url);
+  const checkText={ok:'Release check succeeded',not_checked:'No release check yet',offline:'Could not reach GitHub',disabled:'Release checks are disabled',error:'Release check failed',success:'Release check succeeded'}[checked]||checked;
+  return '<article class="panel panel-padded"><div class="panel-heading"><h2>Version &amp; updates</h2>'+badge(v.update_available===true&&checked==='ok'?'Update available':'Installed','ready')+'</div><dl class="detail-grid"><div><dt>Installed</dt><dd>'+h(installed)+'</dd></div><div><dt>Latest public release</dt><dd>'+h(latest)+'</dd></div><div><dt>Last checked</dt><dd>'+h(formatDate(v.checked_at))+'</dd></div><div><dt>Check status</dt><dd>'+h(checkText)+'</dd></div></dl>'+(v.notes?'<p class="release-note">'+h(String(v.notes).slice(0,6000))+'</p>':'')+
+    (url?'<a class="button" href="'+h(url)+'" target="_blank" rel="noopener noreferrer">Read release notes &amp; update instructions</a>':'')+
+    '<p class="description">Updates are never installed automatically. Back up your board data and follow the installation guide for your chosen deployment before updating.</p>'+
+    (canManage()&&checked!=='disabled'?'<div class="action-row">'+button('Check GitHub now','data-action="check-update"','button primary')+'</div>'+(isAdmin()?'<label class="checkbox"><input type="checkbox" id="auto-update"'+(enabled?' checked':'')+'>Check once daily when I open Workboard</label>':'')+'<p class="help muted">Checks contact the public GitHub release API. No task or credential data is sent. Disable automatic checks whenever you like.</p>':'')+'</article>';
+}
+function renderSetup(){
+  const origin=location.origin,project=state.project||'your-project';
+  const prompt='You are a contributor using Workboard. Read the local project instructions and run python boardctl.py guide. Set BOARD_URL and BOARD_PROJECT to your workspace; obtain your scoped BOARD_TOKEN privately. Run python boardctl.py doctor, then python boardctl.py next --limit 8. Atomically claim-next or claim one eligible task before writing files. Preserve the lease ID privately; heartbeat while working and obey task file locks, dependencies and owner holds. Use checkpoint for handoffs. Submit real evidence for human review; do not claim a test passed if you did not run it. Release when blocked; never override another agent, approve your own work or commit credentials.';
+  const shQuote=s=>"'"+String(s).replace(/'/g,"'\\''")+"'";
+  const powershellQuote=s=>"'"+String(s).replace(/'/g,"''")+"'";
+  const posix='export BOARD_URL='+shQuote(origin)+'\nexport BOARD_PROJECT='+shQuote(project)+'\n# Set BOARD_TOKEN with your private agent token. Never commit it.\npython boardctl.py doctor\npython boardctl.py next --limit 8\npython boardctl.py claim-next --lease-seconds 900';
+  const ps='$env:BOARD_URL = '+powershellQuote(origin)+'\n$env:BOARD_PROJECT = '+powershellQuote(project)+'\n# Set $env:BOARD_TOKEN privately. Never commit it.\npython boardctl.py doctor\npython boardctl.py next --limit 8\npython boardctl.py claim-next --lease-seconds 900';
+  const leases='python boardctl.py heartbeat T-1 --lease <lease_id> --lease-seconds 900\npython boardctl.py checkpoint T-1 --lease <lease_id> --note <notes>\npython boardctl.py submit T-1 --lease <lease_id> --summary <actual-result> --evidence <actual-proof> --review-kind review';
+  const tokenRows=state.tokens.map(t=>'<tr><td>'+h(t.name||t.id)+'</td><td>'+badge(t.role||'unknown')+'</td><td>'+h(t.project||'All projects')+'</td><td>'+h(formatDate(t.created_at))+'</td><td>'+button('Revoke','data-token="'+h(t.id)+'" data-action="revoke-token"','button danger')+'</td></tr>').join('');
+  return heading('Agent-first setup','Connect your agents','Works with any local coding agent or automation that can run Python or call HTTP. No model-provider integration is required.',button('Sign out','data-action="signout"'))+
+    '<div class="setup-grid"><article class="panel panel-padded"><div class="panel-heading"><h2>Connect in minutes</h2>'+badge('CLI ready','ready')+'</div><div class="setup-step"><div class="step-number">1</div><div><h3>Get the CLI and configure a token</h3><p>Use boardctl.py from this project’s source. Generate a project-scoped agent credential below or ask an administrator for one.</p></div></div><div class="notice">Keep tokens and lease IDs in your private environment, outside the repository. Never paste them into project instructions or commits.</div><div class="setup-step"><div class="step-number">2</div><div><h3>Configure the environment</h3><p>Run the appropriate shell commands and set BOARD_TOKEN privately.</p></div></div><p class="micro-label">Bash / macOS / Linux</p>'+codeBlock(posix,'setup-posix')+'<p class="micro-label">Windows PowerShell</p>'+codeBlock(ps,'setup-ps')+'<div class="setup-step"><div class="step-number">3</div><div><h3>Work with a lease</h3><p>Use the ID returned by claim and the private lease ID. Substitute real task ID and evidence.</p></div></div>'+codeBlock(leases,'setup-leases')+'</article><article class="panel panel-padded"><div class="panel-heading"><h2>Copyable agent instructions</h2></div><p class="description">Place this in the agent’s project guidance. Supply credentials separately, through its private environment.</p>'+codeBlock(prompt,'setup-prompt')+'<hr class="divider"><h2 class="section-title">Your session</h2><dl class="detail-grid"><div><dt>Identity</dt><dd>'+h(state.me?.name||'Authenticated user')+'</dd></div><div><dt>Role</dt><dd>'+h(state.me?.role||'—')+'</dd></div><div><dt>Project</dt><dd>'+h(currentProject()?.name||state.me?.project||'All accessible')+'</dd></div><div><dt>Endpoint</dt><dd class="mono">'+h(origin+API)+'</dd></div></dl></article>'+
+    versionPanel()+
+    (isAdmin()?'<article class="panel panel-padded"><div class="panel-heading"><h2>Access tokens</h2>'+button('Create token','data-action="new-token"','button primary')+'</div><p class="description">Create individual scoped tokens. The secret is displayed only once; revoking a token immediately removes access.</p><div class="table-wrap">'+(tokenRows?'<table class="task-table"><thead><tr><th>Name</th><th>Role</th><th>Project</th><th>Created</th><th>Action</th></tr></thead><tbody>'+tokenRows+'</tbody></table>':'<p class="muted">No token list is available.</p>')+'</div></article>':'')+'</div>';
+}
+function setModal(body){const el=$('#modal');$('#modal-body').innerHTML=body;if(!el.open)el.showModal()}
+function modalHeader(title,closable=true){return '<header class="modal-head"><h2 id="modal-heading">'+h(title)+'</h2>'+(closable?button(icon('close'),'data-action="close-modal" aria-label="Close dialog"','icon-btn'):'')+'</header>'}
+function field(name,label,value='',opts={}){const type=opts.type||'text',required=opts.required?' required':'',placeholder=opts.placeholder?' placeholder="'+h(opts.placeholder)+'"':'',max=opts.max?' maxlength="'+opts.max+'"':'',autocomplete=opts.autocomplete?' autocomplete="'+h(opts.autocomplete)+'"':'';
+  return '<div class="field"><label for="field-'+h(name)+'">'+h(label)+'</label>'+(opts.options?'<select id="field-'+h(name)+'" name="'+h(name)+'"'+required+'>'+opts.options.map(([v,l])=>'<option value="'+h(v)+'"'+(v===value?' selected':'')+'>'+h(l)+'</option>').join('')+'</select>':type==='textarea'?'<textarea id="field-'+h(name)+'" name="'+h(name)+'"'+required+placeholder+max+'>'+h(value)+'</textarea>':'<input id="field-'+h(name)+'" name="'+h(name)+'" type="'+type+'" value="'+h(value)+'"'+required+placeholder+max+autocomplete+'>')+(opts.help?'<p class="help">'+h(opts.help)+'</p>':'')+'</div>';
+}
+function dialogError(){return '<p class="dialog-error" role="alert" hidden></p>'}
+function formButtons(label,cancel=true){return '<div class="form-actions">'+(cancel?button('Cancel','data-action="close-modal"'):'')+'<button type="submit" class="button primary">'+h(label)+'</button></div>'}
+function loginModal(){
+  const setup=state.health.setup_required===true,allowed=state.health.setup_allowed===true;
+  const initial=setup?(allowed?'<p class="description">Initialize the first administrator using the bootstrap secret configured on your server.</p><form data-form="bootstrap">'+field('name','Administrator name','Admin',{required:true,max:120})+field('setup_token','Setup secret','',{type:'password',required:true,autocomplete:'off'})+dialogError()+formButtons('Create administrator',false)+'</form>':'<div class="notice">First-time setup: run <code>python -m board init</code> on your server to create an administrator token. Browser setup is not enabled. Then sign in below.</div>'):'';
+  setModal(modalHeader(setup?'Set up Workboard':'Connect to Workboard',false)+'<div class="modal-content">'+initial+(setup&&allowed?'<hr class="divider"><p class="description">Already have an administrator token? Sign in.</p>':'<p class="description">Use a private access token created by the server administrator. Credentials stay in page memory unless you explicitly keep them for this browser tab.</p>')+'<form data-form="login">'+field('token','Access token','',{type:'password',required:true,autocomplete:'off'})+'<label class="checkbox"><input name="remember" value="yes" type="checkbox">Remember for this tab until it is closed</label>'+dialogError()+formButtons('Sign in',false)+'</form></div>');
+  $('#modal').addEventListener('cancel',preventUnauthClose,{once:true});
+}
+function preventUnauthClose(e){if(!state.me){e.preventDefault();$('#modal').addEventListener('cancel',preventUnauthClose,{once:true})}}
+function projectModal(){setModal(modalHeader('Create project')+'<div class="modal-content"><form data-form="project">'+field('name','Project name','',{required:true,max:120,placeholder:'e.g. Website redesign'})+field('description','Description','',{type:'textarea',max:2000})+dialogError()+formButtons('Create project')+'</form></div>')}
+function taskModal(task={}){
+  const edit=Boolean(task.id);
+  setModal(modalHeader(edit?'Edit '+task.id:'Create task')+'<div class="modal-content"><form data-form="'+(edit?'edit-task':'new-task')+'" data-id="'+h(task.id||'')+'">'+
+    field('title','Task title',task.title||'',{required:true,max:240,placeholder:'Clear, player- or user-visible outcome'})+
+    field('description','Brief & acceptance criteria',task.description||'',{type:'textarea',placeholder:'What needs changing? How can the reviewer verify it?',max:16000})+
+    '<div class="form-grid">'+field('priority','Priority',task.priority||'P2',{options:[['P0','P0 · Critical'],['P1','P1 · High'],['P2','P2 · Normal'],['P3','P3 · Low']]})+field('model_hint','Effort / complexity',task.model_hint||'D2',{options:[['D1','D1 · Small'],['D2','D2 · Moderate'],['D3','D3 · Complex']]})+
+    field('kind','Type',task.kind||'code',{options:unique(['code','bug','ui','design','infra','docs','research','test',task.kind].filter(Boolean)).map(x=>[x,x])})+field('feature','Feature / label',task.feature||'',{placeholder:'e.g. onboarding',max:120})+'</div>'+
+    field('depends_on','Dependencies',arr(task.depends_on).join(', '),{help:'Existing task IDs, separated by commas. Work remains blocked until prerequisites are done.',placeholder:'T-1, T-4'})+
+    field('touches','File locks',arr(task.touches).join('\n'),{type:'textarea',help:'Relative file or directory paths, one per line. Active conflicting claims are not eligible.',placeholder:'src/auth.py\nweb/app.js'})+
+    dialogError()+formButtons(edit?'Save changes':'Create task')+'</form></div>');
+}
+function tokenModal(){
+  const projectOptions=state.projects.map(p=>[p.id,p.name||p.id]);
+  setModal(modalHeader('Create access token')+'<div class="modal-content"><form data-form="new-token">'+field('name','Name','',{required:true,max:120,placeholder:'e.g. frontend agent'})+field('role','Role','agent',{options:[['agent','Agent · claim and submit work'],['viewer','Viewer · read-only'],['owner','Owner · project management'],['admin','Administrator · all projects']]})+field('project','Project scope',state.project,{options:[['','Choose project'],...projectOptions],help:'All non-admin roles require exactly one project. Admin credentials have considerable power.'})+'<div class="notice">Only create administrator tokens for trusted operators. Give individual agents project-scoped tokens.</div>'+dialogError()+formButtons('Create token')+'</form></div>');
+}
+function revealToken(token,title='Your private token'){
+  tokenValue('reveal-token',token);
+  setModal(modalHeader(title,false)+'<div class="modal-content"><p class="notice">Save this token privately now. It cannot be retrieved again. Do not commit it or put it in agent prompts.</p>'+codeBlock(token,'reveal-token')+button('I saved the token','data-action="close-modal"','button primary')+'</div>');
+}
+function reviewModal(task,action){
+  const approve=action==='approve';
+  setModal(modalHeader((approve?'Approve ':'Request rework for ')+task.id)+'<div class="modal-content"><p class="description">'+(approve?'Your approval marks the task Done and may unblock dependent work. Verify the submitted result and acceptance criteria first.':'The task becomes Ready again. Explain specifically what needs fixing.')+'</p><form data-form="'+action+'" data-id="'+h(task.id)+'">'+field('note',approve?'Review note':'Rework instructions','',{type:'textarea',required:true,placeholder:approve?'What evidence did you review?':'What failed or is missing?',max:20000})+dialogError()+formButtons(approve?'Approve task':'Send back to queue')+'</form></div>');
+}
+function revokeModal(id){const token=state.tokens.find(t=>t.id===id);setModal(modalHeader('Revoke access token')+'<div class="modal-content"><p>Revoke <strong>'+h(token?.name||id)+'</strong>? Any agent or browser using this credential loses access immediately.</p><form data-form="revoke-token" data-id="'+h(id)+'">'+dialogError()+'<div class="form-actions">'+button('Cancel','data-action="close-modal"')+'<button type="submit" class="button danger">Revoke token</button></div></form></div>')}
+function versionModal(){setModal(modalHeader('Workboard updates')+'<div class="modal-content">'+versionPanel()+'</div>')}
+function drawerHeader(id){return '<header class="drawer-head"><div><p class="micro-label">Task inspector</p><h2 id="drawer-heading">'+h(id)+'</h2></div>'+button(icon('close'),'data-action="close-drawer" aria-label="Close task inspector"','icon-btn')+'</header>'}
+function notesHtml(notes){return arr(notes).length?'<div class="notes">'+arr(notes).map(n=>'<div class="note"><strong>'+h(n.actor||n.author||n.worker||'Note')+'</strong> <span class="muted">'+h(ago(n.created_at||n.timestamp))+'</span><p>'+h(typeof n==='string'?n:n.body||n.note||n.text||pretty(n))+'</p></div>').join('')+'</div>':'<p>No notes yet.</p>'}
+function renderDrawer(t){
+  if(!t)return;
+  const cl=obj(t.claim),deps=arr(t.depends_on),dependents=state.tasks.filter(x=>arr(x.depends_on).includes(t.id)),reasons=blockedReasons(t),active=lane(t)==='active',underReview=lane(t)==='review';
+  const editable=canManage()&&['ready','blocked'].includes(t.status);
+  const dependencyButtons=list=>list.length?'<div class="detail-tags">'+list.map(id=>'<button class="detail-link" type="button" data-task="'+h(id)+'">'+h(id)+(taskById(id)?' · '+h(statusLabel(taskById(id).status)):'')+'</button>').join('')+'</div>':'<p>None</p>';
+  $('#drawer-body').innerHTML=drawerHeader(t.id)+'<div class="drawer-content"><div class="detail-tags">'+badge(t.priority||'P2',String(t.priority||'P2').toLowerCase())+badge(statusLabel(t.status),lane(t))+(t.owner_hold?badge('Owner hold','blocked'):'')+(t.model_hint?badge(t.model_hint):'')+'</div><h2 class="drawer-title">'+h(t.title)+'</h2><div class="action-row">'+(editable?button('Edit task','data-action="edit-task" data-id="'+h(t.id)+'"')+button(t.owner_hold?'Lift owner hold':'Place on hold','data-action="toggle-hold" data-id="'+h(t.id)+'"')+(t.status==='blocked'?button('Mark ready','data-action="mark-ready" data-id="'+h(t.id)+'"'):''):'')+(canManage()&&underReview?button('Approve','data-action="approve" data-id="'+h(t.id)+'"','button primary')+button('Request rework','data-action="rework" data-id="'+h(t.id)+'"','button danger'):'')+'</div>'+
+    '<dl class="detail-grid"><div><dt>Worker</dt><dd>'+workerLabel(cl.worker)+'</dd></div><div><dt>Lease</dt><dd>'+h(cl.worker?leaseText(cl.lease_expires):'Not claimed')+'</dd></div><div><dt>Feature</dt><dd>'+h(t.feature||'—')+'</dd></div><div><dt>Updated</dt><dd>'+h(formatDate(t.updated_at))+'</dd></div></dl>'+
+    (reasons.length?'<div class="notice"><strong>Why this task cannot be claimed</strong><ul class="reason-list">'+reasons.map(r=>'<li>'+h(r)+'</li>').join('')+'</ul></div>':'')+
+    '<section class="drawer-section"><h3>Brief and acceptance criteria</h3><p class="description-text">'+h(t.description||'No brief provided.')+'</p></section>'+
+    '<section class="drawer-section"><h3>Dependencies</h3>'+dependencyButtons(deps)+'<h3 class="spaced-heading">Unlocks these tasks</h3>'+dependencyButtons(dependents.map(t=>t.id))+'</section>'+
+    '<section class="drawer-section"><h3>File scope · '+arr(t.touches).length+'</h3>'+(arr(t.touches).length?'<div class="detail-tags">'+arr(t.touches).map(f=>'<code class="detail-code">'+h(f)+'</code>').join('')+'</div>':'<p>No file paths reserved.</p>')+'</section>'+
+    (t.checkpoint?'<section class="drawer-section"><h3>Checkpoint</h3><pre class="evidence">'+h(pretty(t.checkpoint))+'</pre></section>':'')+
+    '<section class="drawer-section"><h3>Review evidence</h3>'+(t.review_evidence?'<pre class="evidence">'+h(pretty(t.review_evidence))+'</pre>':'<p>No submission evidence yet.</p>')+'</section>'+
+    '<section class="drawer-section"><h3>Notes</h3>'+notesHtml(t.notes)+(['admin','owner','agent'].includes(state.me?.role)?'<form data-form="comment" data-id="'+h(t.id)+'">'+field('body','Add a note','',{type:'textarea',required:true,max:20000,placeholder:'A useful handoff or review comment…'})+dialogError()+'<button class="button" type="submit">Add note</button></form>':'')+'</section></div>';
+}
+async function openTask(id){
+  const dialog=$('#task-drawer');state.selected=id;const scope=currentScope(),requestEpoch=++drawerEpoch;
+  const cached=taskById(id);if(cached)renderDrawer(cached);else $('#drawer-body').innerHTML=drawerHeader(id)+'<div class="drawer-content"><p>Loading task…</p></div>';
+  if(!dialog.open)dialog.showModal();
+  try{const res=await api(taskPath(id));if(sameScope(scope)&&requestEpoch===drawerEpoch&&state.selected===id&&dialog.open)renderDrawer(res.task||cached)}catch(e){if(sameScope(scope)&&requestEpoch===drawerEpoch&&state.selected===id){if(!cached)$('#drawer-body').innerHTML=drawerHeader(id)+'<div class="drawer-content"><p class="dialog-error">'+h(e.message)+'</p></div>';else notify(e.message,true)}}
+}
+
+
+async function loadTaskPages(project){
+  let tasks=[],offset=0,total=0;
+  const seen=new Set(),limit=100;
+  for(let page=0;page<100;page++){
+    const res=await api('/projects/'+encodeURIComponent(project)+'/tasks?limit='+limit+'&offset='+offset);
+    const rows=arr(res.tasks);total=Number.isFinite(res.total)?res.total:rows.length;
+    const fresh=rows.filter(t=>{if(seen.has(t.id))return false;seen.add(t.id);return true});
+    tasks.push(...fresh);offset+=rows.length;
+    if(tasks.length>=total||!rows.length||!fresh.length)break;
+  }
+  return {tasks,total,partial:tasks.length<total};
+}
+async function refreshSupplement(){
+  if(!state.me)return;
+  const project=state.project,view=state.view,scope=currentScope();
+  try{
+    if(view==='agents'&&project){const res=await api(projectPath('/workers'));if(sameScope(scope)&&state.view===view)state.workers=arr(res.workers)}
+    if(view==='activity'&&project){const res=await api(projectPath('/events?limit=100'));if(sameScope(scope)&&state.view===view)state.events=arr(res.events)}
+    if(view==='setup'){
+      const res=await api('/version');if(!sameScope(scope)||state.view!==view)return;state.version=res;
+      if(isAdmin()){const list=await api('/tokens');if(!sameScope(scope)||state.view!==view)return;state.tokens=arr(list.tokens)}
+    }
+    if(sameScope(scope)&&state.view===view)render();
+  }catch(e){if(sameScope(scope)&&state.view===view){notify('Could not refresh '+views[view]+': '+e.message,true);const node=$('#view');const warning=document.createElement('p');warning.className='notice';warning.textContent='Some '+views[view].toLowerCase()+' data could not be loaded. '+e.message;node.prepend(warning)}}
+}
+async function refresh({initial=false,force=false}={}){
+  if(state.busy&&!initial&&!force)return;
+  const epoch=++loadEpoch;state.busy=true;
+  const old=state.project;
+  if(initial){state.loading=true;state.error='';render()}
+  try{
+    state.health=await api('/health','GET',undefined,'');
+    if(!state.token){clearSensitiveState();state.loading=false;state.error='';setConnected(true);render();loginModal();return}
+    const me=await api('/me');
+    const projects=await api('/projects');
+    if(epoch!==loadEpoch)return;
+    state.me=me;state.projects=arr(projects.projects);
+    state.project=state.projects.some(p=>p.id===state.project)?state.project:state.projects.some(p=>p.id===readStore('workboard.project'))?readStore('workboard.project'):state.projects[0]?.id||'';
+    writeStore('workboard.project',state.project);
+    if(state.project){
+      const current=state.project;
+      const [rows,stats]=await Promise.all([loadTaskPages(current),api(projectPath('/stats'))]);
+      if(epoch!==loadEpoch||state.project!==current)return;
+      state.tasks=rows.tasks;state.taskTotal=rows.total;state.partial=rows.partial;state.stats=stats;
+    }else{state.tasks=[];state.taskTotal=0;state.partial=false;state.stats={}}
+    if(old!==state.project){state.events=[];state.workers=[]}
+    try{const version=await api('/version');if(epoch!==loadEpoch)return;state.version=version}catch{/* version endpoint unavailable is not an update */}
+    if(epoch!==loadEpoch)return;
+    state.loading=false;state.error='';state.last=new Date().toISOString();setConnected(true);render();
+    await refreshSupplement();
+    if(initial&&isAdmin()&&state.version.check_status!=='disabled'&&getPref('workboard.autoUpdate')!=='no'){
+      const last=Number(getPref('workboard.lastUpdateCheck')||0);
+      if(Date.now()-last>=24*60*60*1000){setPref('workboard.lastUpdateCheck',String(Date.now()));void checkUpdate(false)}
+    }
+  }catch(e){
+    if(epoch!==loadEpoch)return;
+    state.loading=false;
+    if(e.status===401){sessionEpoch++;state.token='';writeStore('workboard.token','');clearSensitiveState();state.error='';render();loginModal()}
+    else{state.error=e.message||'Connection failed';setConnected(false);render()}
+  }finally{if(epoch===loadEpoch)state.busy=false}
+}
+async function checkUpdate(manual=true){
+  if(!canManage()||state.version.check_status==='disabled')return;
+  const scope=currentScope(),buttons=document.querySelectorAll('[data-action="check-update"]');buttons.forEach(b=>{b.disabled=true;b.textContent='Checking…'});
+  try{const res=await api('/version/check','POST',{});if(!sameScope(scope))return;state.version=res;setPref('workboard.lastUpdateCheck',String(Date.now()));render();if($('#modal').open&&$('#modal-heading')?.textContent==='Workboard updates')versionModal();if(manual){notify(res.check_status==='ok'?(res.update_available?'A newer release is available':'You have the latest release'):'Could not check for updates',res.check_status!=='ok')}}
+  catch(e){if(!sameScope(scope))return;state.version={...state.version,check_status:'error',update_available:false};render();if($('#modal').open&&$('#modal-heading')?.textContent==='Workboard updates')versionModal();if(manual)notify('Update check failed. No update was installed.',true)}
+  finally{buttons.forEach(b=>{b.disabled=false;b.textContent='Check GitHub now'})}
+}
+function clearSensitiveState(){copyValues.clear();writeStore('workboard.project','');state.me=null;state.projects=[];state.tasks=[];state.events=[];state.workers=[];state.tokens=[];state.project='';state.selected='';state.stats={};state.version={};state.taskTotal=0;state.partial=false;state.last='';drawerEpoch++;if($('#task-drawer').open)$('#task-drawer').close();if($('#modal').open)$('#modal').close();$('#drawer-body').innerHTML='';$('#modal-body').innerHTML=''}
+function signout(){sessionEpoch++;loadEpoch++;state.busy=false;writeStore('workboard.token','');state.token='';state.error='';state.loading=false;clearSensitiveState();render();void refresh({initial:true})}
+async function handleSubmit(form){
+  const btn=form.querySelector('button[type="submit"]'),err=form.querySelector('.dialog-error');
+  if(btn?.disabled)return;
+  if(btn)btn.disabled=true;if(err)err.hidden=true;
+  const data=Object.fromEntries(new FormData(form).entries()),type=form.dataset.form,id=form.dataset.id;
+  try{
+    if(type==='login'){
+      const token=String(data.token).trim();
+      const me=await api('/me','GET',undefined,token);
+      sessionEpoch++;state.token=token;state.me=me;writeStore('workboard.token',data.remember==='yes'?token:'');$('#modal').close();await refresh({initial:true});notify('Connected');return;
+    }
+    if(type==='bootstrap'){
+      const res=await api('/setup','POST',{name:data.name,setup_token:data.setup_token},'');
+      if(!res.token)throw Error('The server did not return a setup token. Check its local bootstrap instructions.');
+      sessionEpoch++;state.token=res.token;writeStore('workboard.token','');$('#modal').close();await refresh({initial:true});revealToken(res.token,'Your administrator token');return;
+    }
+    if(type==='project'){
+      const res=await api('/projects','POST',{name:data.name,description:data.description});state.project=res.project.id;writeStore('workboard.project',state.project);$('#modal').close();await refresh({force:true});notify('Project created');return;
+    }
+    if(type==='new-task'||type==='edit-task'){
+      const body={title:String(data.title).trim(),description:String(data.description||''),priority:data.priority,kind:data.kind,feature:data.feature,model_hint:data.model_hint,depends_on:unique(splitCsv(data.depends_on)),touches:unique(splitCsv(data.touches))};
+      if(!body.title)throw Error('Enter a non-empty task title.');
+      const res=type==='new-task'?await api(projectPath('/tasks'),'POST',body):await api(taskPath(id),'PATCH',body);
+      $('#modal').close();await refresh({force:true});notify(type==='new-task'?'Task created':'Task updated');await openTask(res.task?.id||id);return;
+    }
+    if(type==='approve'||type==='rework'){
+      await api(taskPath(id,'/'+type),'POST',{note:String(data.note).trim()});
+      $('#modal').close();await refresh({force:true});notify(type==='approve'?'Task approved':'Task returned to the queue');await openTask(id);return;
+    }
+    if(type==='new-token'){
+      if(data.role!=='admin'&&!data.project)throw Error('Select exactly one project for this role.');
+      const body={name:data.name,role:data.role};if(data.role!=='admin')body.project=data.project;
+      const res=await api('/tokens','POST',body);if(!res.token)throw Error('Token creation did not return a secret; refresh the token list before retrying.');
+      await refreshSupplement();revealToken(res.token);return;
+    }
+    if(type==='revoke-token'){
+      await api('/tokens/'+encodeURIComponent(id),'DELETE');$('#modal').close();await refreshSupplement();notify('Token revoked');return;
+    }
+    if(type==='comment'){
+      await api(taskPath(id,'/comments'),'POST',{body:String(data.body).trim()});await refresh({force:true});await openTask(id);notify('Note added');return;
+    }
+  }catch(e){const message=e.message||'Operation failed';if(err){err.textContent=message;err.hidden=false}else notify(message,true)}
+  finally{if(btn)btn.disabled=false}
+}
+document.addEventListener('submit',e=>{const f=e.target.closest('form[data-form]');if(!f)return;e.preventDefault();void handleSubmit(f)});
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('button');
+  if(!b||b.disabled)return;
+  if(b.hasAttribute('data-view')){setView(b.dataset.view);return}
+  if(b.hasAttribute('data-view-link')){setView(b.dataset.viewLink);return}
+  if(b.dataset.task){void openTask(b.dataset.task);return}
+  if(b.dataset.copy){void clipboard(b.dataset.copy);return}
+  if(b.dataset.mode){state.mode=b.dataset.mode;setPref('workboard.mode',state.mode);render();return}
+  if(b.dataset.filterLane){state.status=state.status===b.dataset.filterLane?'':b.dataset.filterLane;render();return}
+  const action=b.dataset.action||({refresh:'retry','create-task':'new-task','new-project':'new-project',signout:'signout',theme:'theme'}[b.id]);
+  if(!action)return;
+  if(action==='retry'){void refresh({initial:true});return}
+  if(action==='theme'){const theme=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=theme;setPref('workboard.theme',theme);return}
+  if(action==='clear-filters'){state.query='';state.priority='';state.status='';render();return}
+  if(action==='login'){loginModal();return}
+  if(action==='signout'){signout();return}
+  if(action==='new-project'&&isAdmin()){projectModal();return}
+  if(action==='new-task'&&canManage()&&state.project){taskModal();return}
+  if(action==='new-token'&&isAdmin()){tokenModal();return}
+  if(action==='close-modal'){$('#modal').close();return}
+  if(action==='close-drawer'){$('#task-drawer').close();return}
+  if(action==='revoke-token'&&isAdmin()){revokeModal(b.dataset.token);return}
+  if(action==='version-details'){versionModal();return}
+  if(action==='check-update'){void checkUpdate();return}
+  const task=taskById(b.dataset.id);
+  if(!task)return;
+  if(action==='edit-task'&&canManage()){taskModal(task);return}
+  if((action==='approve'||action==='rework')&&canManage()){reviewModal(task,action);return}
+  if((action==='toggle-hold'||action==='mark-ready')&&canManage()){
+    b.disabled=true;
+    try{await api(taskPath(task.id),'PATCH',action==='mark-ready'?{status:'ready'}:{owner_hold:!task.owner_hold});await refresh({force:true});await openTask(task.id);notify(action==='mark-ready'?'Task marked ready; dependencies and locks still apply':task.owner_hold?'Owner hold lifted':'Task placed on owner hold')}
+    catch(e){notify(e.message,true)}
+    finally{b.disabled=false}
+  }
+});
+document.addEventListener('change',e=>{
+  switch(e.target.id){
+    case 'project-select':sessionEpoch++;state.project=e.target.value;writeStore('workboard.project',state.project);state.query='';state.priority='';state.status='';state.tasks=[];state.stats={};state.events=[];state.workers=[];if($('#task-drawer').open)$('#task-drawer').close();void refresh({initial:true});break;
+    case 'priority-filter':state.priority=e.target.value;render();break;
+    case 'status-filter':state.status=e.target.value;render();break;
+    case 'auto-update':setPref('workboard.autoUpdate',e.target.checked?'yes':'no');notify(e.target.checked?'Daily release checks enabled':'Daily release checks disabled');break;
+  }
+});
+document.addEventListener('input',e=>{if(e.target.id==='task-search'){const start=e.target.selectionStart,end=e.target.selectionEnd;state.query=e.target.value;render();const input=$('#task-search');if(input){input.focus({preventScroll:true});try{input.setSelectionRange(start,end)}catch{}}}});
+$('#task-drawer').addEventListener('close',()=>{if(!$('#task-drawer').open){drawerEpoch++;state.selected='';$('#drawer-body').innerHTML=''}});
+$('#modal').addEventListener('close',()=>{if(!$('#modal').open){copyValues.delete('reveal-token');$('#modal-body').innerHTML=''}});
+$('#modal').addEventListener('cancel',e=>{if(copyValues.has('reveal-token'))e.preventDefault()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#modal').open&&copyValues.has('reveal-token'))e.preventDefault()});
+window.addEventListener('hashchange',()=>setView(readView()));
+const theme=getPref('workboard.theme')||((window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light');document.documentElement.dataset.theme=theme==='dark'?'dark':'light';
+if(!['board','list'].includes(state.mode))state.mode='board';
+state.view=readView();
+void refresh({initial:true});
+setInterval(()=>{if(document.visibilityState==='visible'&&state.me&&!state.busy&&!$('#modal').open&&!$('#task-drawer').open)void refresh()},20000);
+

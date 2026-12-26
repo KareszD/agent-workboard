@@ -1,0 +1,893 @@
+"""Transactional task domain for a self-hosted orchestration board.
+
+No repository files are read, and task text is never executed. File paths are
+logical reservation labels. Every lease/state mutation and its audit event are
+committed atomically in SQLite.
+"""
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import sqlite3
+import time
+import unicodedata
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+class BoardError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+_STATUSES = ("ready", "in_progress", "review", "playtest", "done", "blocked")
+_PRIORITIES = ("P0", "P1", "P2", "P3")
+_MAX_LIST = 250
+_MAX_PATHS = 100
+_MAX_DEPS = 100
+_MAX_LEASE = 3600
+_DEFAULT_LEASE = 300
+_SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
+_TASK_ID = re.compile(r"^T-[1-9][0-9]{0,11}$")
+_SHA = re.compile(r"^[0-9a-fA-F]{7,64}$")
+_WIN_DEV = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)", re.I)
+
+
+def _iso(ts: float | None = None) -> str:
+    return datetime.fromtimestamp(time.time() if ts is None else ts, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _json(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _decode(value: str | None, default: Any) -> Any:
+    return json.loads(value) if value else default
+
+
+def _text(value: Any, label: str, *, maximum: int, required: bool = False) -> str:
+    if not isinstance(value, str):
+        raise BoardError(400, f"{label} must be a string")
+    value = value.strip()
+    if required and not value:
+        raise BoardError(400, f"{label} is required")
+    if len(value) > maximum or any(unicodedata.category(c) in ("Cc", "Cs") and c not in "\r\n\t" for c in value):
+        raise BoardError(400, f"{label} contains invalid characters or exceeds {maximum} characters")
+    return value
+
+
+def _one_line(value: Any, label: str, *, maximum: int, required: bool = False) -> str:
+    result = _text(value, label, maximum=maximum, required=required)
+    if any(unicodedata.category(c) in ("Cc", "Cs", "Cf") for c in result):
+        raise BoardError(400, f"{label} must be on one line")
+    return result
+
+
+def _bool(value: Any, label: str) -> bool:
+    if type(value) is not bool:
+        raise BoardError(400, f"{label} must be true or false")
+    return value
+
+
+def _number(value: Any, label: str, low: int, high: int) -> int:
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,12}", value):
+        value = int(value)
+    if type(value) is not int or not low <= value <= high:
+        raise BoardError(400, f"{label} must be an integer from {low} to {high}")
+    return value
+
+
+def _q(query: dict[str, list[str]], key: str, default: str = "") -> str:
+    v = query.get(key, [])
+    return v[0] if v else default
+
+
+def _only(body: dict[str, Any], names: set[str]) -> None:
+    if not isinstance(body, dict) or set(body) - names:
+        unknown = set(body) - names if isinstance(body, dict) else set()
+        raise BoardError(400, f"Unknown fields: {', '.join(sorted(unknown))}" if unknown else "Expected a JSON object")
+
+
+def _id(value: Any, label: str = "task id") -> str:
+    if not isinstance(value, str) or not _TASK_ID.fullmatch(value):
+        raise BoardError(400, f"Invalid {label}; expected T-1")
+    return value
+
+
+def _slug(value: Any) -> str:
+    if not isinstance(value, str) or not _SLUG.fullmatch(value):
+        raise BoardError(400, "Project id must be a lowercase slug, 1–64 characters")
+    return value
+
+
+def _priority(value: Any) -> str:
+    if not isinstance(value, str) or value not in _PRIORITIES:
+        raise BoardError(400, "priority must be P0, P1, P2 or P3")
+    return value
+
+
+def _paths(value: Any) -> list[str]:
+    if not isinstance(value, list) or len(value) > _MAX_PATHS:
+        raise BoardError(400, f"touches must be a list of at most {_MAX_PATHS} relative paths")
+    seen: set[str] = set()
+    result: list[str] = []
+    for raw in value:
+        if not isinstance(raw, str) or not raw or len(raw) > 1024 or raw != raw.strip():
+            raise BoardError(400, "touches contains invalid path")
+        normalized = unicodedata.normalize("NFC", raw.replace("\\", "/"))
+        if any(unicodedata.category(c) in ("Cc", "Cs", "Cf") for c in normalized):
+            raise BoardError(400, "touches path contains control characters")
+        if normalized.startswith("/") or re.search(r'[:*?"<>|]', normalized):
+            raise BoardError(400, "touches paths must be repository-relative without drive letters or wildcards")
+        # A trailing slash denotes the same logical reservation as its directory.
+        normalized = normalized.rstrip("/")
+        parts = normalized.split("/")
+        if any(not p or p in (".", "..") or p != p.strip() or p.endswith(".") or _WIN_DEV.match(p) for p in parts):
+            raise BoardError(400, "touches paths cannot contain traversal, ambiguous, or empty components")
+        key = normalized.casefold()
+        if key not in seen:
+            seen.add(key)
+            result.append(normalized)
+    return result
+
+
+def _deps(value: Any) -> list[str]:
+    if not isinstance(value, list) or len(value) > _MAX_DEPS:
+        raise BoardError(400, f"depends_on must be a list of at most {_MAX_DEPS} task ids")
+    return list(dict.fromkeys(_id(x, "dependency id") for x in value))
+
+
+def _overlap(a: str, b: str) -> bool:
+    # Conservative, cross-platform reservations: case-insensitive, component aware.
+    a, b = a.casefold(), b.casefold()
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def _lease_duration(body: dict[str, Any]) -> int:
+    return _number(body.get("lease_seconds", _DEFAULT_LEASE), "lease_seconds", 1, _MAX_LEASE)
+
+
+def _commit(value: Any) -> str:
+    result = _one_line(value, "commit_sha", maximum=64)
+    if result and not _SHA.fullmatch(result):
+        raise BoardError(400, "commit_sha must be a hexadecimal Git object id")
+    return result
+
+
+def _evidence(value: Any) -> Any:
+    # Evidence is inert, untrusted metadata. Never open links or local paths.
+    try:
+        encoded = _json(value).encode("utf-8")
+    except (ValueError, TypeError, RecursionError, UnicodeEncodeError):
+        raise BoardError(400, "Invalid JSON evidence") from None
+    if len(encoded) > 16384:
+        raise BoardError(400, "Evidence exceeds 16 KiB")
+    if not isinstance(value, (str, list, dict)):
+        raise BoardError(400, "evidence must be a string, list or object")
+    return value
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS workboard_projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  next_task INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS workboard_tasks (
+  project_id TEXT NOT NULL REFERENCES workboard_projects(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  sequence INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT 'P2' CHECK(priority IN ('P0','P1','P2','P3')),
+  status TEXT NOT NULL DEFAULT 'ready' CHECK(status IN ('ready','in_progress','review','playtest','done','blocked')),
+  kind TEXT NOT NULL DEFAULT 'task',
+  feature TEXT NOT NULL DEFAULT '',
+  model_hint TEXT NOT NULL DEFAULT '',
+  depends_on TEXT NOT NULL DEFAULT '[]',
+  touches TEXT NOT NULL DEFAULT '[]',
+  owner_hold INTEGER NOT NULL DEFAULT 0 CHECK(owner_hold IN (0,1)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  lease_id TEXT,
+  agent_id TEXT,
+  worker TEXT,
+  branch TEXT,
+  lease_expires REAL,
+  heartbeat REAL,
+  checkpoint TEXT,
+  review_evidence TEXT,
+  PRIMARY KEY(project_id,id),
+  UNIQUE(project_id,sequence),
+  CHECK((status='in_progress' AND lease_id IS NOT NULL AND agent_id IS NOT NULL AND worker IS NOT NULL
+          AND lease_expires IS NOT NULL AND heartbeat IS NOT NULL)
+     OR (status!='in_progress' AND lease_id IS NULL AND agent_id IS NULL AND worker IS NULL
+          AND lease_expires IS NULL AND heartbeat IS NULL))
+);
+CREATE INDEX IF NOT EXISTS workboard_task_status ON workboard_tasks(project_id,status,priority,sequence);
+CREATE INDEX IF NOT EXISTS workboard_task_lease ON workboard_tasks(project_id,lease_expires) WHERE status='in_progress';
+CREATE TABLE IF NOT EXISTS workboard_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL REFERENCES workboard_projects(id) ON DELETE CASCADE,
+  task_id TEXT,
+  type TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  at TEXT NOT NULL,
+  details TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS workboard_event_project ON workboard_events(project_id,id);
+CREATE TABLE IF NOT EXISTS workboard_comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY(project_id,task_id) REFERENCES workboard_tasks(project_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS workboard_comment_task ON workboard_comments(project_id,task_id,id);
+CREATE TABLE IF NOT EXISTS workboard_workers (
+  project_id TEXT NOT NULL REFERENCES workboard_projects(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL,
+  last_seen REAL NOT NULL,
+  PRIMARY KEY(project_id,id)
+);
+"""
+
+
+class Board:
+    """SQLite persistence and orchestration operations; one connection per call."""
+
+    def __init__(self, db_path: str | Path):
+        self.db_path = str(db_path)
+        self._uri = False
+        self._anchor: sqlite3.Connection | None = None
+        if self.db_path == ":memory:":
+            self.db_path = f"file:workboard-{secrets.token_hex(16)}?mode=memory&cache=shared"
+            self._uri = True
+            self._anchor = self._connect()
+        c = self._anchor if self._anchor is not None else self._connect()
+        try:
+            if not self._uri:
+                c.execute("PRAGMA journal_mode=WAL")
+            c.executescript(_SCHEMA)
+        finally:
+            if self._anchor is None:
+                c.close()
+
+    def _connect(self) -> sqlite3.Connection:
+        c = sqlite3.connect(self.db_path, timeout=10.0, isolation_level=None, uri=self._uri)
+        c.row_factory = sqlite3.Row
+        c.execute("PRAGMA foreign_keys=ON")
+        c.execute("PRAGMA busy_timeout=10000")
+        return c
+
+    @contextmanager
+    def _tx(self):
+        c = self._connect()
+        try:
+            c.execute("BEGIN IMMEDIATE")
+            yield c
+            c.execute("COMMIT")
+        except Exception:
+            if c.in_transaction:
+                c.execute("ROLLBACK")
+            raise
+        finally:
+            c.close()
+
+    @staticmethod
+    def _role(principal: dict) -> str:
+        role = principal.get("role")
+        if role not in ("admin", "owner", "agent", "viewer"):
+            raise BoardError(403, "Permission denied")
+        return role
+
+    def _permit(self, principal: dict, *roles: str) -> None:
+        if self._role(principal) not in roles:
+            raise BoardError(403, "Permission denied")
+
+    def _scope(self, principal: dict, project: str) -> None:
+        if self._role(principal) != "admin" and principal.get("project") != project:
+            raise BoardError(403, "Credential is not scoped to this project")
+
+    @staticmethod
+    def _principal_id(principal: dict) -> str:
+        id_ = principal.get("id")
+        if id_ is None or str(id_) == "":
+            raise BoardError(403, "Invalid credential identity")
+        return str(id_)
+
+    @staticmethod
+    def _principal_name(principal: dict) -> str:
+        return str(principal.get("name") or principal.get("id") or "unknown")[:120]
+
+    def _project(self, c: sqlite3.Connection, project: str) -> sqlite3.Row:
+        r = c.execute("SELECT * FROM workboard_projects WHERE id=?", (project,)).fetchone()
+        if r is None:
+            raise BoardError(404, "Project not found")
+        return r
+
+    @staticmethod
+    def _project_view(row: sqlite3.Row) -> dict:
+        return {k: row[k] for k in ("id", "name", "description", "created_at", "updated_at")}
+
+    def has_project(self, project_id: str) -> bool:
+        with self._tx() as c:
+            return c.execute("SELECT 1 FROM workboard_projects WHERE id=?", (project_id,)).fetchone() is not None
+
+    def projects(self, principal: dict) -> dict:
+        with self._tx() as c:
+            if self._role(principal) == "admin":
+                rows = c.execute("SELECT * FROM workboard_projects ORDER BY name,id")
+            else:
+                rows = c.execute("SELECT * FROM workboard_projects WHERE id=?", (principal.get("project"),))
+            return {"projects": [self._project_view(r) for r in rows]}
+
+    def create_project(self, body: dict, principal: dict) -> dict:
+        self._permit(principal, "admin")
+        _only(body, {"id", "slug", "name", "description"})
+        name = _one_line(body.get("name", ""), "name", maximum=120, required=True)
+        project = body.get("id", body.get("slug"))
+        if project is None:
+            project = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:64].rstrip("-")
+        project = _slug(project)
+        description = _text(body.get("description", ""), "description", maximum=4000)
+        with self._tx() as c:
+            now = _iso()
+            try:
+                c.execute("INSERT INTO workboard_projects(id,name,description,created_at,updated_at) VALUES(?,?,?,?,?)",
+                          (project, name, description, now, now))
+            except sqlite3.IntegrityError:
+                raise BoardError(409, "Project id already exists") from None
+            self._event(c, project, None, "project_created", principal, {"name": name}, now)
+            return {"project": self._project_view(self._project(c, project))}
+
+
+    def _event(self, c: sqlite3.Connection, project: str, task_id: str | None,
+               event: str, principal: dict, details: dict | None = None,
+               at: str | None = None) -> None:
+        c.execute(
+            "INSERT INTO workboard_events(project_id,task_id,type,actor_id,actor,at,details) VALUES(?,?,?,?,?,?,?)",
+            (project, task_id, event, self._principal_id(principal), self._principal_name(principal),
+             at or _iso(), _json(details or {})),
+        )
+
+    def _comment(self, c: sqlite3.Connection, project: str, task_id: str,
+                 principal: dict, body: str) -> dict:
+        now = _iso()
+        cur = c.execute(
+            "INSERT INTO workboard_comments(project_id,task_id,actor_id,actor,body,created_at) VALUES(?,?,?,?,?,?)",
+            (project, task_id, self._principal_id(principal), self._principal_name(principal), body, now),
+        )
+        c.execute("UPDATE workboard_tasks SET updated_at=? WHERE project_id=? AND id=?", (now, project, task_id))
+        return {"id": cur.lastrowid, "actor_id": self._principal_id(principal),
+                "actor": self._principal_name(principal), "body": body, "created_at": now}
+
+    def _touch_worker(self, c: sqlite3.Connection, project: str, principal: dict,
+                      now: float | None = None) -> None:
+        # Agents and any human acting as a worker are identified by their authenticated
+        # credential, never an actor or worker in the task request body.
+        c.execute(
+            """INSERT INTO workboard_workers(project_id,id,name,role,last_seen) VALUES(?,?,?,?,?)
+               ON CONFLICT(project_id,id) DO UPDATE SET
+               name=excluded.name,role=excluded.role,last_seen=excluded.last_seen""",
+            (project, self._principal_id(principal), self._principal_name(principal),
+             self._role(principal), time.time() if now is None else now),
+        )
+
+    def _task(self, c: sqlite3.Connection, project: str, task_id: str) -> sqlite3.Row:
+        r = c.execute("SELECT * FROM workboard_tasks WHERE project_id=? AND id=?",
+                      (project, _id(task_id))).fetchone()
+        if r is None:
+            raise BoardError(404, "Task not found")
+        return r
+
+    @staticmethod
+    def _rows(c: sqlite3.Connection, project: str) -> list[sqlite3.Row]:
+        return list(c.execute("SELECT * FROM workboard_tasks WHERE project_id=? ORDER BY priority,sequence", (project,)))
+
+    @staticmethod
+    def _clear_lease(c: sqlite3.Connection, project: str, task_id: str, status: str, at: str) -> None:
+        c.execute(
+            """UPDATE workboard_tasks SET status=?,lease_id=NULL,agent_id=NULL,worker=NULL,
+               branch=NULL,lease_expires=NULL,heartbeat=NULL,updated_at=?
+               WHERE project_id=? AND id=?""",
+            (status, at, project, task_id),
+        )
+
+    def _expire(self, c: sqlite3.Connection, project: str, now: float) -> None:
+        expired = c.execute(
+            "SELECT id,worker FROM workboard_tasks WHERE project_id=? AND status='in_progress' AND lease_expires<=?",
+            (project, now),
+        ).fetchall()
+        at = _iso(now)
+        system = {"id": "system", "name": "System", "role": "admin"}
+        for row in expired:
+            self._clear_lease(c, project, row["id"], "ready", at)
+            self._event(c, project, row["id"], "lease_expired", system, {"worker": row["worker"]}, at)
+
+    @staticmethod
+    def _blocked(row: sqlite3.Row, others: list[sqlite3.Row]) -> tuple[list[str], list[str], list[dict]]:
+        by_id = {r["id"]: r for r in others}
+        blocked: list[str] = []
+        bad_deps: list[str] = []
+        locks: list[dict] = []
+        if row["owner_hold"]:
+            blocked.append("Owner hold")
+        if row["status"] == "blocked":
+            blocked.append("Manually blocked")
+        for dep in _decode(row["depends_on"], []):
+            prior = by_id.get(dep)
+            if prior is None or prior["status"] != "done":
+                bad_deps.append(dep)
+                blocked.append(f"Dependency {dep} ({prior['status'] if prior is not None else 'missing'})")
+        if row["status"] in ("ready", "blocked"):
+            touches = _decode(row["touches"], [])
+            for active in others:
+                if active["status"] != "in_progress" or active["id"] == row["id"]:
+                    continue
+                held = _decode(active["touches"], [])
+                conflicts = {(p, q) for p in touches for q in held if _overlap(p, q)}
+                if conflicts:
+                    pairs = sorted(conflicts)
+                    locks.append({"task_id": active["id"], "worker": active["worker"],
+                                  "paths": [{"requested": p, "held": q} for p, q in pairs[:20]]})
+                    blocked.append(f"File lock {pairs[0][0]} ({active['id']} holds {pairs[0][1]})")
+        return blocked, bad_deps, locks
+
+    def _task_view(self, c: sqlite3.Connection, row: sqlite3.Row,
+                   others: list[sqlite3.Row] | None = None) -> dict:
+        if others is None:
+            others = self._rows(c, row["project_id"])
+        blocked, bad_deps, locks = self._blocked(row, others)
+        notes = [
+            dict(n) for n in reversed(c.execute(
+                """SELECT id,actor_id,actor,body,created_at FROM workboard_comments
+                   WHERE project_id=? AND task_id=? ORDER BY id DESC LIMIT 100""",
+                (row["project_id"], row["id"]),
+            ).fetchall())
+        ]
+        claim = None
+        if row["status"] == "in_progress":
+            claim = {
+                "worker": row["worker"], "worker_id": row["agent_id"], "branch": row["branch"] or "",
+                "lease_expires": _iso(row["lease_expires"]), "heartbeat": _iso(row["heartbeat"]),
+            }
+        result = {k: row[k] for k in (
+            "id", "project_id", "title", "description", "priority", "status",
+            "kind", "feature", "model_hint", "created_at", "updated_at",
+        )}
+        result.update(
+            depends_on=_decode(row["depends_on"], []), touches=_decode(row["touches"], []),
+            owner_hold=bool(row["owner_hold"]), claim=claim, claimable=row["status"] == "ready" and not blocked,
+            blocked_by=blocked, blocked_dependencies=bad_deps, lock_conflicts=locks,
+            checkpoint=_decode(row["checkpoint"], None), review_evidence=_decode(row["review_evidence"], None),
+            notes=notes,
+        )
+        return result
+
+    def _validate_deps(self, c: sqlite3.Connection, project: str, task_id: str, dependencies: list[str]) -> None:
+        graph = {r["id"]: _decode(r["depends_on"], []) for r in self._rows(c, project)}
+        for dep in dependencies:
+            if dep == task_id:
+                raise BoardError(400, "A task cannot depend on itself")
+            if dep not in graph:
+                raise BoardError(400, f"Dependency {dep} does not exist in this project")
+        # A new edge is cyclic exactly when following prerequisites can reach task_id.
+        # Iterative graph traversal also handles large projects without recursion.
+        pending = list(dependencies)
+        visited: set[str] = set()
+        while pending:
+            node = pending.pop()
+            if node == task_id:
+                raise BoardError(409, "Dependency cycle")
+            if node not in visited:
+                visited.add(node)
+                pending.extend(graph.get(node, []))
+
+    def _get_task_result(self, c: sqlite3.Connection, project: str, task_id: str) -> dict:
+        return {"task": self._task_view(c, self._task(c, project, task_id))}
+
+    @staticmethod
+    def _task_fields(body: dict) -> dict:
+        values: dict[str, Any] = {}
+        for key in ("title", "kind", "feature", "model_hint"):
+            if key in body:
+                maximum = {"title": 240, "kind": 60, "feature": 120, "model_hint": 100}[key]
+                values[key] = _one_line(body[key], key, maximum=maximum, required=key in ("title", "kind"))
+        if "description" in body:
+            values["description"] = _text(body["description"], "description", maximum=16000)
+        if "priority" in body:
+            values["priority"] = _priority(body["priority"])
+        if "status" in body:
+            if body["status"] not in ("ready", "blocked"):
+                raise BoardError(400, "Only ready/blocked may be assigned directly; use the workflow actions")
+            values["status"] = body["status"]
+        if "touches" in body:
+            values["touches"] = _json(_paths(body["touches"]))
+        if "depends_on" in body:
+            values["depends_on"] = _json(_deps(body["depends_on"]))
+        if "owner_hold" in body:
+            values["owner_hold"] = int(_bool(body["owner_hold"], "owner_hold"))
+        return values
+
+    def _create_task(self, c: sqlite3.Connection, project: str, body: dict, principal: dict) -> dict:
+        self._permit(principal, "admin", "owner", "agent")
+        _only(body, {"title", "description", "priority", "status", "kind", "feature",
+                     "model_hint", "owner_hold", "touches", "depends_on"})
+        fields = self._task_fields(body)
+        if "title" not in fields:
+            raise BoardError(400, "title is required")
+        if self._role(principal) == "agent" and (fields.get("status", "ready") != "ready" or fields.get("owner_hold")):
+            raise BoardError(403, "Agents may only create ready tasks without owner hold")
+        seq = self._project(c, project)["next_task"]
+        task_id = f"T-{seq}"
+        self._validate_deps(c, project, task_id, _decode(fields.get("depends_on"), []))
+        now = _iso()
+        record = {"project_id": project, "id": task_id, "sequence": seq,
+                  "created_at": now, "updated_at": now, **fields}
+        columns = ",".join(record)
+        params = ",".join("?" for _ in record)
+        c.execute(f"INSERT INTO workboard_tasks({columns}) VALUES({params})", tuple(record.values()))
+        c.execute("UPDATE workboard_projects SET next_task=next_task+1,updated_at=? WHERE id=?", (now, project))
+        self._event(c, project, task_id, "task_created", principal,
+                    {"title": fields["title"], "priority": fields.get("priority", "P2")}, now)
+        return self._get_task_result(c, project, task_id)
+
+    def _edit_task(self, c: sqlite3.Connection, project: str, task_id: str,
+                   body: dict, principal: dict) -> dict:
+        self._permit(principal, "admin", "owner")
+        _only(body, {"title", "description", "priority", "status", "kind", "feature",
+                     "model_hint", "owner_hold", "touches", "depends_on"})
+        row = self._task(c, project, task_id)
+        if row["status"] not in ("ready", "blocked"):
+            raise BoardError(409, "Only ready or blocked tasks can be edited; use workflow actions for active/review work")
+        fields = self._task_fields(body)
+        if not fields:
+            return self._get_task_result(c, project, task_id)
+        if "depends_on" in fields:
+            self._validate_deps(c, project, task_id, _decode(fields["depends_on"], []))
+        fields["updated_at"] = _iso()
+        updates = ",".join(f"{key}=?" for key in fields)
+        c.execute(f"UPDATE workboard_tasks SET {updates} WHERE project_id=? AND id=?",
+                  (*fields.values(), project, task_id))
+        self._event(c, project, task_id, "task_edited", principal,
+                    {"fields": [k for k in fields if k != "updated_at"]}, fields["updated_at"])
+        return self._get_task_result(c, project, task_id)
+
+    def _list_tasks(self, c: sqlite3.Connection, project: str, query: dict) -> dict:
+        rows = self._rows(c, project)
+        status = _q(query, "status")
+        if status == "active":
+            status = "in_progress"
+        if status and status not in _STATUSES:
+            raise BoardError(400, "Unknown task status")
+        priority = _q(query, "priority")
+        if priority:
+            _priority(priority)
+        term = _q(query, "q").strip().casefold()
+        if len(term) > 500:
+            raise BoardError(400, "Search exceeds 500 characters")
+        filters = {k: _q(query, k) for k in ("kind", "feature", "model_hint")}
+        selected = [
+            r for r in rows if (not status or r["status"] == status)
+            and (not priority or r["priority"] == priority)
+            and all(not v or r[k] == v for k, v in filters.items())
+            and (not term or any(term in str(r[k]).casefold() for k in ("id", "title", "description", "feature")))
+        ]
+        claimable = _q(query, "claimable")
+        if claimable:
+            if claimable not in ("true", "false", "1", "0"):
+                raise BoardError(400, "claimable must be true or false")
+            desired = claimable in ("true", "1")
+            selected = [r for r in selected if (r["status"] == "ready" and not self._blocked(r, rows)[0]) == desired]
+        limit = _number(_q(query, "limit", "100"), "limit", 1, _MAX_LIST)
+        offset = _number(_q(query, "offset", "0"), "offset", 0, 1000000)
+        return {"tasks": [self._task_view(c, r, rows) for r in selected[offset:offset+limit]],
+                "total": len(selected), "limit": limit, "offset": offset}
+
+
+
+    def _claim(self, c: sqlite3.Connection, project: str, row: sqlite3.Row,
+               body: dict, principal: dict, now: float) -> dict:
+        if row["status"] != "ready":
+            raise BoardError(409, f"Task is {row['status']}, not ready")
+        blocked, _, _ = self._blocked(row, self._rows(c, project))
+        if blocked:
+            raise BoardError(409, "Task blocked: " + "; ".join(blocked[:5]))
+        duration = _lease_duration(body)
+        branch = _one_line(body.get("branch", ""), "branch", maximum=160)
+        lease_id = secrets.token_urlsafe(32)
+        expires = now + duration
+        at = _iso(now)
+        cur = c.execute(
+            """UPDATE workboard_tasks SET status='in_progress',lease_id=?,agent_id=?,worker=?,
+               branch=?,lease_expires=?,heartbeat=?,updated_at=?
+               WHERE project_id=? AND id=? AND status='ready'""",
+            (lease_id, self._principal_id(principal), self._principal_name(principal), branch, expires,
+             now, at, project, row["id"]),
+        )
+        if cur.rowcount != 1:
+            raise BoardError(409, "Task changed, retry selection")
+        self._touch_worker(c, project, principal, now)
+        self._event(c, project, row["id"], "claimed", principal,
+                    {"branch": branch, "lease_expires": _iso(expires)}, at)
+        result = self._get_task_result(c, project, row["id"])
+        result.update(lease_id=lease_id, lease_expires=_iso(expires))
+        return result
+
+    def _claim_next(self, c: sqlite3.Connection, project: str, body: dict,
+                    principal: dict, now: float) -> dict:
+        self._permit(principal, "admin", "owner", "agent")
+        _only(body, {"branch", "lease_seconds", "kind", "model_hint", "priority", "feature"})
+        _lease_duration(body)
+        _one_line(body.get("branch", ""), "branch", maximum=160)
+        filters = {
+            k: _one_line(body[k], k, maximum=120) for k in ("kind", "model_hint", "feature")
+            if k in body and body[k] != ""
+        }
+        if "priority" in body:
+            filters["priority"] = _priority(body["priority"])
+        rows = self._rows(c, project)
+        for row in rows:
+            if row["status"] == "ready" and all(row[k] == v for k, v in filters.items()):
+                if not self._blocked(row, rows)[0]:
+                    return self._claim(c, project, row, body, principal, now)
+        return {"task": None, "lease_id": None, "lease_expires": None}
+
+    def _assert_lease(self, row: sqlite3.Row, body: dict, principal: dict, now: float) -> None:
+        receipt = body.get("lease_id")
+        if not isinstance(receipt, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", receipt):
+            raise BoardError(400, "A valid lease_id is required")
+        if (row["status"] != "in_progress" or row["agent_id"] != self._principal_id(principal)
+                or row["lease_expires"] <= now or not secrets.compare_digest(receipt, row["lease_id"])):
+            raise BoardError(409, "Lease is expired, revoked or owned by another credential")
+
+    def _lease_action(self, c: sqlite3.Connection, project: str, task_id: str,
+                      action: str, body: dict, principal: dict, now: float) -> dict:
+        self._permit(principal, "admin", "owner", "agent")
+        row = self._task(c, project, task_id)
+        if action == "claim":
+            _only(body, {"branch", "lease_seconds"})
+            return self._claim(c, project, row, body, principal, now)
+        allowed = {
+            "heartbeat": {"lease_id", "lease_seconds"},
+            "release": {"lease_id", "status", "note"},
+            "checkpoint": {"lease_id", "note", "branch", "commit_sha"},
+            "submit": {"lease_id", "summary", "evidence", "commit_sha", "review_kind"},
+        }
+        _only(body, allowed[action])
+        self._assert_lease(row, body, principal, now)
+        at = _iso(now)
+        self._touch_worker(c, project, principal, now)
+        if action == "heartbeat":
+            expires = now + _lease_duration(body)
+            c.execute("UPDATE workboard_tasks SET lease_expires=?,heartbeat=?,updated_at=? WHERE project_id=? AND id=?",
+                      (expires, now, at, project, task_id))
+            self._event(c, project, task_id, "heartbeat", principal, {"lease_expires": _iso(expires)}, at)
+            result = self._get_task_result(c, project, task_id)
+            result.update(lease_id=row["lease_id"], lease_expires=_iso(expires))
+            return result
+        if action == "checkpoint":
+            note = _text(body.get("note", ""), "note", maximum=8000, required=True)
+            branch = _one_line(body.get("branch", row["branch"] or ""), "branch", maximum=160)
+            previous = _decode(row["checkpoint"], {}) or {}
+            commit = _commit(body.get("commit_sha", previous.get("commit_sha", "")))
+            checkpoint = {"note": note, "branch": branch, "commit_sha": commit,
+                          "worker": self._principal_name(principal), "at": at}
+            c.execute("UPDATE workboard_tasks SET checkpoint=?,branch=?,updated_at=? WHERE project_id=? AND id=?",
+                      (_json(checkpoint), branch, at, project, task_id))
+            self._event(c, project, task_id, "checkpoint", principal, checkpoint, at)
+            return self._get_task_result(c, project, task_id)
+        if action == "release":
+            status = body.get("status", "ready")
+            if status not in ("ready", "blocked"):
+                raise BoardError(400, "release status must be ready or blocked")
+            note = _text(body.get("note", ""), "note", maximum=8000)
+            if note:
+                self._comment(c, project, task_id, principal, note)
+            self._clear_lease(c, project, task_id, status, at)
+            self._event(c, project, task_id, "released", principal, {"status": status, "note": note}, at)
+            return self._get_task_result(c, project, task_id)
+        status = body.get("review_kind", "review")
+        if status not in ("review", "playtest"):
+            raise BoardError(400, "review_kind must be review or playtest")
+        summary = _text(body.get("summary", ""), "summary", maximum=8000)
+        evidence = _evidence(body.get("evidence", []))
+        checkpoint = _decode(row["checkpoint"], {}) or {}
+        commit = _commit(body.get("commit_sha", checkpoint.get("commit_sha", "")))
+        review = {
+            "summary": summary, "evidence": evidence, "commit_sha": commit, "review_kind": status,
+            "branch": row["branch"] or "", "submitted_by": self._principal_name(principal),
+            "submitted_at": at,
+        }
+        c.execute("UPDATE workboard_tasks SET review_evidence=? WHERE project_id=? AND id=?",
+                  (_json(review), project, task_id))
+        self._clear_lease(c, project, task_id, status, at)
+        self._event(c, project, task_id, "submitted", principal,
+                    review, at)
+        return self._get_task_result(c, project, task_id)
+
+    def _review(self, c: sqlite3.Connection, project: str, task_id: str,
+                action: str, body: dict, principal: dict) -> dict:
+        self._permit(principal, "admin", "owner")
+        _only(body, {"note"})
+        row = self._task(c, project, task_id)
+        now = _iso()
+        note = _text(body.get("note", ""), "note", maximum=8000, required=action in ("rework", "revoke"))
+        if action == "revoke":
+            if row["status"] != "in_progress":
+                raise BoardError(409, "No active lease to revoke")
+            self._clear_lease(c, project, task_id, "ready", now)
+            if note:
+                self._comment(c, project, task_id, principal, note)
+            self._event(c, project, task_id, "lease_revoked", principal,
+                        {"previous_worker": row["worker"], "note": note}, now)
+            return self._get_task_result(c, project, task_id)
+        if row["status"] not in ("review", "playtest"):
+            raise BoardError(409, "Only a submitted task may be approved or returned for rework")
+        evidence = _decode(row["review_evidence"], {}) or {}
+        evidence["decision"] = {"status": "approved" if action == "approve" else "rework",
+                                "reviewer": self._principal_name(principal), "note": note, "at": now}
+        status = "done" if action == "approve" else "ready"
+        c.execute("UPDATE workboard_tasks SET status=?,review_evidence=?,updated_at=? WHERE project_id=? AND id=?",
+                  (status, _json(evidence), now, project, task_id))
+        if note:
+            self._comment(c, project, task_id, principal, note)
+        event = "approved" if action == "approve" else "rework_requested"
+        self._event(c, project, task_id, event, principal, {"note": note}, now)
+        return self._get_task_result(c, project, task_id)
+
+    def _stats(self, c: sqlite3.Connection, project: str) -> dict:
+        rows = self._rows(c, project)
+        by_status = dict.fromkeys(_STATUSES, 0)
+        ready_unlocked, blocked = 0, 0
+        for row in rows:
+            by_status[row["status"]] += 1
+            if row["status"] == "ready":
+                if self._blocked(row, rows)[0]:
+                    blocked += 1
+                else:
+                    ready_unlocked += 1
+            elif row["status"] == "blocked":
+                blocked += 1
+        return {"total": len(rows), "by_status": by_status, "ready_unlocked": ready_unlocked,
+                "blocked": blocked, "active_leases": by_status["in_progress"],
+                "in_progress": by_status["in_progress"], "review": by_status["review"],
+                "playtest": by_status["playtest"], "done": by_status["done"]}
+
+    def _events(self, c: sqlite3.Connection, project: str, query: dict) -> dict:
+        limit = _number(_q(query, "limit", "100"), "limit", 1, _MAX_LIST)
+        offset = _number(_q(query, "offset", "0"), "offset", 0, 1000000)
+        since_text = _q(query, "since", _q(query, "since_id"))
+        if since_text:
+            since = _number(since_text, "since", 0, 999999999999)
+            rows = c.execute(
+                "SELECT * FROM workboard_events WHERE project_id=? AND id>? ORDER BY id ASC LIMIT ? OFFSET ?",
+                (project, since, limit, offset),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT * FROM workboard_events WHERE project_id=? ORDER BY id DESC LIMIT ? OFFSET ?",
+                (project, limit, offset),
+            ).fetchall()
+        events = []
+        for r in rows:
+            d = {k: r[k] for k in ("id", "task_id", "type", "actor_id", "actor", "at")}
+            details = _decode(r["details"], {})
+            d.update(details=details, created_at=r["at"], note=details.get("note", ""))
+            events.append(d)
+        total, max_id = c.execute("SELECT COUNT(*),COALESCE(MAX(id),0) FROM workboard_events WHERE project_id=?",
+                                  (project,)).fetchone()
+        return {"events": events, "total": total, "latest_id": max_id,
+                "next_since": max((e["id"] for e in events), default=0)}
+
+    def _workers(self, c: sqlite3.Connection, project: str, now: float) -> dict:
+        rows = [r for r in self._rows(c, project) if r["status"] == "in_progress"]
+        workers = []
+        for worker in c.execute("SELECT * FROM workboard_workers WHERE project_id=? ORDER BY last_seen DESC", (project,)):
+            own = [r for r in rows if r["agent_id"] == worker["id"]]
+            task = own[0] if own else None
+            workers.append({
+                "id": worker["id"], "name": worker["name"], "worker": worker["name"], "role": worker["role"],
+                "last_seen": _iso(worker["last_seen"]),
+                "status": "active" if own else ("idle" if now-worker["last_seen"] < 900 else "offline"),
+                "current_task": task["id"] if task else None, "task_id": task["id"] if task else None,
+                "active_tasks": [r["id"] for r in own],
+                "heartbeat": _iso(task["heartbeat"]) if task else None,
+                "lease_expires": _iso(task["lease_expires"]) if task else None,
+            })
+        return {"workers": workers}
+
+
+    def _dispatch(self, c: sqlite3.Connection, method: str, project: str,
+                  tail: list[str], query: dict, body: dict, principal: dict, now: float) -> dict:
+        if not tail and method == "GET":
+            return {"project": self._project_view(self._project(c, project))}
+        if tail == ["events"] and method == "GET":
+            return self._events(c, project, query)
+        if tail == ["stats"] and method == "GET":
+            return self._stats(c, project)
+        if tail == ["workers"] and method == "GET":
+            return self._workers(c, project, now)
+        if not tail or tail[0] != "tasks":
+            raise BoardError(404, "Route not found")
+        if len(tail) == 1:
+            if method == "GET":
+                return self._list_tasks(c, project, query)
+            if method == "POST":
+                return self._create_task(c, project, body, principal)
+        if tail == ["tasks", "claim-next"] and method == "POST":
+            return self._claim_next(c, project, body, principal, now)
+        if len(tail) >= 2:
+            task_id = _id(tail[1])
+            if len(tail) == 2:
+                if method == "GET":
+                    return self._get_task_result(c, project, task_id)
+                if method == "PATCH":
+                    return self._edit_task(c, project, task_id, body, principal)
+            if len(tail) == 3:
+                action = tail[2]
+                if method == "POST" and action in ("claim", "heartbeat", "release", "checkpoint", "submit"):
+                    return self._lease_action(c, project, task_id, action, body, principal, now)
+                if method == "POST" and action in ("approve", "rework", "revoke"):
+                    return self._review(c, project, task_id, action, body, principal)
+                if action == "comments":
+                    self._task(c, project, task_id)
+                    if method == "GET":
+                        return {"comments": self._get_task_result(c, project, task_id)["task"]["notes"]}
+                    if method == "POST":
+                        self._permit(principal, "admin", "owner", "agent")
+                        _only(body, {"body"})
+                        note = _text(body.get("body", ""), "body", maximum=8000, required=True)
+                        comment = self._comment(c, project, task_id, principal, note)
+                        self._event(c, project, task_id, "commented", principal, {"comment_id": comment["id"]})
+                        return {**self._get_task_result(c, project, task_id), "comment": comment}
+        raise BoardError(404, "Route not found")
+
+    def dispatch(self, method: str, project_id: str, tail: list[str], query: dict[str, list[str]],
+                 body: dict, principal: dict) -> dict:
+        """Route task-domain operations while maintaining one atomic project transaction."""
+        project_id = _slug(project_id)
+        self._scope(principal, project_id)
+        if body is None:
+            body = {}
+        if not isinstance(body, dict):
+            raise BoardError(400, "Expected a JSON object")
+        error: BoardError | None = None
+        result: dict = {}
+        with self._tx() as c:
+            self._project(c, project_id)
+            now = time.time()
+            self._expire(c, project_id, now)
+            # Even a failed user action should persist expiry cleanup, while any
+            # partial effects of that failed action itself must be rolled back.
+            c.execute("SAVEPOINT user_action")
+            try:
+                if self._role(principal) == "agent":
+                    self._touch_worker(c, project_id, principal, now)
+                result = self._dispatch(c, method.upper(), project_id, tail, query, body, principal, now)
+            except BoardError as exc:
+                c.execute("ROLLBACK TO user_action")
+                error = exc
+            finally:
+                c.execute("RELEASE user_action")
+        if error is not None:
+            raise error
+        return result
+
+
+

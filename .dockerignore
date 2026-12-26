@@ -1,0 +1,23 @@
+# Only files needed to run the service may enter the image or build context.
+**
+!board/
+!board/**
+!web/
+!web/**
+!scripts/
+!scripts/restore_db.py
+!boardctl.py
+!LICENSE
+!VERSION
+!Dockerfile
+
+# Exclude any accidental runtime files even inside allowed folders.
+**/__pycache__/
+**/*.py[cod]
+**/*.sqlite*
+**/*.db*
+**/*.token
+**/*.secret
+**/*.pem
+**/*.key
+**/.env*

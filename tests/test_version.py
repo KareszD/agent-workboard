@@ -1,4 +1,5 @@
 import concurrent.futures
+from http.client import IncompleteRead
 import json
 import threading
 import os
@@ -133,6 +134,41 @@ class VersionTests(unittest.TestCase):
             self.assertEqual(recovered["latest_version"],"0.3.0")
             self.assertTrue(recovered["update_available"])
             self.assertEqual(fetch.call_count,3)
+
+    def test_protocol_and_nested_json_failures_consume_manual_cooldown(self):
+        # Exercise the actual bounded parser/response reader, not just a
+        # mocked exception at get_version's boundary.
+        opener=MagicMock()
+        response=opener.open.return_value.__enter__.return_value
+        response.read.side_effect=[json.dumps(stable("v0.2.0")).encode(),
+                                   IncompleteRead(b'{"tag_name":',32),
+                                   b"["*10000+b"0"+b"]"*10000]
+        with patch.object(version.request,"build_opener",return_value=opener):
+            good=version.get_version(check=True,manual=True)
+            self.assertTrue(good["update_available"])
+            for i,expected in enumerate(("offline","error"),2):
+                version._cached_at-=version.MANUAL_COOLDOWN_SECONDS+1
+                failed=version.get_version(check=True,manual=True)
+                self.assertEqual(failed["check_status"],expected)
+                self.assertEqual(failed["latest_version"],good["latest_version"])
+                self.assertEqual(failed["last_success_at"],good["last_success_at"])
+                self.assertFalse(failed["update_available"])
+                self.assertEqual(version.get_version()["check_status"],expected)
+                self.assertEqual(version.get_version(check=True,manual=True)["check_action"],"cooldown")
+                self.assertEqual(response.read.call_count,i)
+
+    def test_unexpected_fault_propagates_but_cannot_leave_eligible_cache(self):
+        with patch.object(version,"_fetch_release",side_effect=[stable("v0.2.0"),RuntimeError("fixture fault")]) as fetch:
+            good=version.get_version(check=True,manual=True)
+            version._cached_at-=version.MANUAL_COOLDOWN_SECONDS+1
+            with self.assertRaises(RuntimeError):version.get_version(check=True,manual=True)
+            result=version.get_version()
+            self.assertEqual(result["latest_version"],good["latest_version"])
+            self.assertEqual(result["last_success_at"],good["last_success_at"])
+            self.assertEqual(result["check_status"],"error")
+            self.assertFalse(result["update_available"])
+            self.assertEqual(version.get_version(check=True,manual=True)["check_action"],"cooldown")
+            self.assertEqual(fetch.call_count,2)
 
     def test_fetch_is_fixed_bounded_and_no_bearer(self):
         opener = MagicMock()

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from http.client import HTTPException
 import json
 import math
 import os
@@ -108,6 +109,11 @@ def get_version(check: bool = False, *, manual: bool = False) -> dict:
                 if manual:
                     result.update(check_action="cooldown", retry_after_seconds=math.ceil(ttl-age))
                 return result
+        # Start fail-closed. Even an unexpected exception must invalidate
+        # old install eligibility and consume the shared attempt cooldown.
+        # Unexpected programming faults still propagate; only expected
+        # protocol/parse failures become normal offline/error responses.
+        result = {**baseline, "check_status": "error"}
         try:
             release = _fetch_release()
             tag = release.get("tag_name")
@@ -125,19 +131,20 @@ def get_version(check: bool = False, *, manual: bool = False) -> dict:
                 "release_url": RELEASES_URL + "/tag/" + tag,
                 "check_status": "ok",
             }
-        except (error.URLError, TimeoutError, OSError):
+        except (error.URLError, TimeoutError, OSError, HTTPException):
             result = {**baseline, "check_status": "offline"}
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             result = {**baseline, "check_status": "error"}
-        result["checked_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        if result["check_status"] == "ok":
-            result["last_success_at"] = result["checked_at"]
-        elif cache_matches and _cached.get("latest_version"):
-            # Keep the last known verified metadata for display, but never
-            # claim it is current or enable installation after a failed check.
-            result.update(latest_version=_cached["latest_version"],
-                          release_url=_cached["release_url"],
-                          last_success_at=_cached.get("last_success_at") or (_cached.get("checked_at") if _cached.get("check_status")=="ok" else None))
-        _cached = result
-        _cached_at = time.monotonic()
+        finally:
+            result["checked_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            if result["check_status"] == "ok":
+                result["last_success_at"] = result["checked_at"]
+            elif cache_matches and _cached.get("latest_version"):
+                # Keep the last known verified metadata for display, but never
+                # claim it is current or enable installation after a failed check.
+                result.update(latest_version=_cached["latest_version"],
+                              release_url=_cached["release_url"],
+                              last_success_at=_cached.get("last_success_at") or (_cached.get("checked_at") if _cached.get("check_status")=="ok" else None))
+            _cached = result
+            _cached_at = time.monotonic()
         return {**result, "check_action":"attempted"} if manual else dict(result)

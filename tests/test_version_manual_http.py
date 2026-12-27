@@ -1,5 +1,6 @@
 """Actual loopback API regression, no real external checks or credentials."""
 import concurrent.futures
+from http.client import IncompleteRead
 import os
 import sqlite3
 import threading
@@ -61,5 +62,25 @@ class ManualVersionHTTP(unittest.TestCase):
             self.assertFalse((self.controls/"request.json").exists())
             self.assertEqual(fetch.call_count,3)
         self.assertEqual(self.capture(),before)
+
+    def test_truncated_and_nested_json_failures_keep_real_install_gate_closed(self):
+        before=self.capture()
+        with patch.dict(os.environ,{"BOARD_UPDATE_CHECKS":"on"}), patch.multiple(version,_cached=None,_cached_at=0.0), patch.object(version,"_fetch_release",side_effect=[stable("v9.9.9"),IncompleteRead(b"partial",50),RecursionError("deep fixture JSON")]) as fetch:
+            good=self.ok("POST","/version/check",self.admin,{})
+            self.assertTrue(good["update_available"])
+            self.assertTrue(self.ok("GET","/update/status",self.admin)["can_install"])
+            for count,expected in enumerate(("offline","error"),2):
+                version._cached_at-=version.MANUAL_COOLDOWN_SECONDS+1
+                failed=self.ok("POST","/version/check",self.admin,{})
+                self.assertEqual((failed["latest_version"],failed["check_status"],failed["update_available"]),("9.9.9",expected,False))
+                self.assertEqual(failed["last_success_at"],good["last_success_at"])
+                cooldown=self.ok("POST","/version/check",self.admin,{})
+                self.assertEqual(cooldown["check_action"],"cooldown")
+                self.assertEqual(cooldown["check_status"],expected)
+                self.assertFalse(self.ok("GET","/update/status",self.admin)["can_install"])
+                self.assertEqual(self.call("POST","/update/install",self.admin,{"version":"9.9.9"})[0],409)
+                self.assertFalse((self.controls/"request.json").exists())
+                self.assertEqual(fetch.call_count,count)
+        self.assertEqual(before,self.capture())
 
 if __name__=="__main__":unittest.main()

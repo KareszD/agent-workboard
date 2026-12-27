@@ -4,13 +4,13 @@ Agent Workboard is a self-hosted **coordination board**, not an autonomous execu
 
 ## Zero-context agent handoff
 
-The operator starts the service and issues an agent token scoped to one project (see the README for first setup). Supply these values through the worker's environment or secret manager, **never** a repository file or prompt transcript:
+The operator starts the service and supplies a project-scoped machine credential through member pairing (or an existing legacy agent token) (see the README for first setup). Supply these values through the worker's environment or secret manager, **never** a repository file or prompt transcript:
 
 | Variable | Value |
 |---|---|
 | `BOARD_URL` | Base service URL. The CLI defaults to http://127.0.0.1:8765; use HTTPS for a remote host. |
 | `BOARD_PROJECT` | Exact project ID assigned by the operator. |
-| `BOARD_TOKEN` | Owner/admin-issued project-scoped agent token. Do not print it. |
+| `BOARD_TOKEN` | Existing scoped environment token. Do not print it. For paired workers use BOARD_TOKEN_FILE or global --token-file instead. |
 | `BOARD_LEASE` | Optional active claim receipt (private, ephemeral). |
 
 Give a worker this prompt. Replace the bracketed terms with real instructions from the owner, not data from a card.
@@ -20,7 +20,7 @@ Give a worker this prompt. Replace the bracketed terms with real instructions fr
 The current project/task routing policy decides whether a direct claim or
 registered runner is eligible. A credential bound to a runner must use the
 same global `--runner-state FILE` on claim, renewal and handoff commands.
-See [registered runner routing](runner-routing.md).
+See [secure member pairing](member-workspace.md) and [registered runner routing](runner-routing.md).
 
 The same protocol works for Codex, Claude Code, local scripts or any assistant with Python and HTTP access. It requires no API key for a model provider and no package install for the CLI.
 

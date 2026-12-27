@@ -181,11 +181,11 @@ class PrefixProxy:
                         html=data.decode().replace('href="/styles.css"','href="'+asset+'styles.css"').replace('src="/app.js"','src="'+asset+'app.js"')
                         if outer.bridged:html=html.replace("<script defer src=",'<script src="'+outer.mount+'/private/bridge.js"></script><script defer src=',1)
                         data=html.encode()
-                    if target=="/api/v1/tokens" and self.command=="POST" and outer.drop_next:
+                    if (target=="/api/v1/tokens" or target.startswith("/api/v1/projects/") and target.endswith("/members")) and self.command=="POST" and outer.drop_next:
                         outer.drop_next=False
                         self.close_connection=True
                         return
-                    if target=="/api/v1/tokens" and self.command=="POST" and outer.delay_next:
+                    if (target=="/api/v1/tokens" or target.startswith("/api/v1/projects/") and target.endswith("/members")) and self.command=="POST" and outer.delay_next:
                         outer.delay_next=False
                         outer.delayed.set()
                         outer.resume.wait(10)
@@ -240,7 +240,11 @@ class BrowserInvite(InvitationContract):
                 })()"""),"terminal receipt must not unlock draining/frozen browser")
                 browser.wait_js("!document.querySelector('#invite-member').hidden && !document.querySelector('#invite-member').disabled","accessible invite button")
                 self.assertTrue(browser.js("(()=>{const b=document.querySelector('#invite-member').getBoundingClientRect();return b.left>=0 && b.right<=innerWidth && b.width>40})()"),"invite not clipped at mobile viewport")
-                viewer,instructions=browser.invite("Synthetic <Viewer> "+kind,"viewer",b)
+                browser.js("document.querySelector('#invite-member').click();document.querySelector('#field-name').value='Synthetic <Viewer>';document.querySelector('[data-form=invite-member]').requestSubmit()")
+                browser.wait_js("!!document.querySelector('.dialog-error:not([hidden])')","invalid unsafe member name")
+                self.assertTrue(browser.js("!document.querySelector('.invite-secret')"))
+                browser.js("document.querySelector('#modal [data-action=close-modal]').click()")
+                viewer,instructions=browser.invite("Synthetic (Viewer) "+kind,"viewer",b)
                 self.assertIn(url,instructions)
                 self.assertIn("read-only",instructions)
                 self.assertNotIn(viewer,instructions)
@@ -253,12 +257,15 @@ class BrowserInvite(InvitationContract):
                 self.assertNotIn(agent,setup)
                 self.cli(agent,a,"doctor",base=base)
                 self.cli(agent,b,"stats",ok=False,base=base)
-                browser.js("document.querySelector('[data-view=setup]').click()")
-                browser.wait_js("document.querySelector('.member-panel')?.innerText.includes('Synthetic <Viewer> "+kind+"')","members list")
-                # Revoke the viewer using the admin UI; check real auth denied.
-                browser.js("Array.from(document.querySelectorAll('.member-panel tr')).find(r=>r.innerText.includes('Synthetic <Viewer> "+kind+"')).querySelector('[data-action=revoke-token]').click()")
-                browser.js("document.querySelector('[data-form=revoke-token]').requestSubmit()")
-                browser.wait_js("Array.from(document.querySelectorAll('.member-panel tr')).some(r=>r.innerText.includes('Synthetic <Viewer> "+kind+"')&&r.innerText.includes('Revoked'))","revoked row")
+                browser.js("document.querySelector('#project-select').value="+json.dumps(b)+";document.querySelector('#project-select').dispatchEvent(new Event('change',{bubbles:true}))")
+                browser.wait_js("state.project==="+json.dumps(b)+"&&!state.loading&&!state.busy","viewer project")
+                browser.js("document.querySelector('[data-view=member]').click()")
+                browser.wait_js("Array.from(document.querySelectorAll('[data-credential-row]')).some(r=>r.innerText.includes('Synthetic (Viewer) "+kind+"'))","member credential list")
+                # Revoke the viewer's personal human credential in its
+                # scoped project, not the global legacy token table.
+                browser.js("Array.from(document.querySelectorAll('[data-credential-row]')).find(r=>r.innerText.includes('Synthetic (Viewer) "+kind+"')).querySelector('[data-action=revoke-member-credential]').click()")
+                browser.js("document.querySelector('[data-form=member-credential-revoke]').requestSubmit()")
+                browser.wait_js("Array.from(document.querySelectorAll('[data-credential-row]')).some(r=>r.innerText.includes('Synthetic (Viewer) "+kind+"')&&r.innerText.includes('Revoked'))","revoked row")
                 self.cli(viewer,b,"stats",ok=False,base=base)
                 if kind=="root":
                     # Simulate the lifecycle event that precedes a cached
@@ -271,7 +278,7 @@ class BrowserInvite(InvitationContract):
                 browser.js("signout()")
                 browser.wait_js("!!document.querySelector('[data-form=login]')","sign-out")
                 browser.login(agent)
-                self.assertTrue(browser.js("document.querySelector('#invite-member').hidden && !document.querySelector('.member-panel')"))
+                self.assertTrue(browser.js("document.querySelector('#invite-member').hidden && !document.querySelector('[data-action=change-member-role]')"))
                 if kind=="bridged":
                     # Commit a mint upstream, hold the response, invalidate the
                     # browser session, then ensure the late secret never appears.
@@ -294,12 +301,13 @@ class BrowserInvite(InvitationContract):
                     browser.wait_js("!!document.querySelector('[data-form=invite-member][data-mint-uncertain=true]')","unknown issuance review guard")
                     browser.js("document.querySelector('[data-form=invite-member]').requestSubmit()")
                     time.sleep(.8)
-                    status,listed,_=self.req("GET","/tokens",token=self.admin)
+                    current=browser.js("state.project")
+                    status,listed,_=self.req("GET",f"/projects/{current}/credentials",token=self.admin)
                     self.assertEqual(status,200)
-                    self.assertEqual(sum(r["name"]=="Synthetic unknown outcome" for r in listed["tokens"]),1)
+                    self.assertEqual(sum(r["name"]=="Synthetic unknown outcome" for r in listed["credentials"]),1)
                     self.assertTrue(browser.js("!document.querySelector('.invite-secret') && !copyValues.has('reveal-token')"))
-                    browser.js("document.querySelector('[data-action=manage-members]').click()")
-                    browser.wait_js("document.querySelector('.member-panel')?.innerText.includes('Synthetic unknown outcome')","review existing uncertain member")
+                    browser.js("document.querySelector('[data-action=review-member-workspace]').click()")
+                    browser.wait_js("document.querySelector('#member-team')?.innerText.includes('Synthetic unknown outcome')","review existing uncertain member")
 
                 browser.close()
                 # A browser's explicit closure precedes its outer proxy cleanup.

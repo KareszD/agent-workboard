@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0
+
+- Explicit member profiles, project-scoped membership grants and one-time
+  machine pairing for separately scoped Agent credentials. Existing legacy
+  credentials and remembered browser sessions remain unchanged until an
+  authorized, deliberate profile adoption or invitation.
+- Optional locally protected machine credentials and explicit runner sharing
+  consent; personal runners cannot silently accept other members' work.
+- Optional dependency-free local MCP stdio adapter and truthful integration
+  catalog, with read-only default and explicit scoped write opt-in. The
+  adapter does not open a port, remotely wake agents or launch providers.
+- Additive data migration preserving existing task history, routing, media
+  and credentials. No automatic registration, provider launch or credential
+  issuance occurs on upgrade.
+
 ## 0.2.5
 
 - Project-scoped runner registration and routing settings for approved execution

@@ -34,8 +34,9 @@ description: Pick up scoped board work atomically; use compact context, a bounde
 ---
 # Agent Workboard
 
-The operator provides BOARD_URL, BOARD_PROJECT and a scoped BOARD_TOKEN in the
-worker environment. Never print or commit credentials. If the owner opted
+The operator provides BOARD_URL, BOARD_PROJECT and either a scoped BOARD_TOKEN
+or protected paired BOARD_TOKEN_FILE in the worker environment. Never print
+or commit credentials. If the owner opted
 into registered routing, use the same approved local runner state with global
 --runner-state FILE on claims and lease actions. Registration/heartbeats never
 launch a model; ordinary unregistered manual tokens remain supported. Run:
@@ -351,21 +352,34 @@ def add_t3_parser(sub) -> None:
 def add_runner_parser(sub) -> None:
     p = sub.add_parser("runner", help="Opt-in local runner identity/readiness; never launches a model.")
     actions = p.add_subparsers(dest="runner_action", required=True)
-    for name in ("register", "enable", "disable", "heartbeat", "watch", "status"):
+    for name in ("register", "enable", "disable", "heartbeat", "watch", "status", "sharing-consent"):
         a = actions.add_parser(name)
         a.add_argument("--state", required=True, help="Absolute local private runner state outside Git.")
         if name == "register":
-            a.add_argument("--kind", required=True, choices=("cli", "t3"))
-            a.add_argument("--label", required=True)
+            a.add_argument("--kind", choices=("cli", "t3"), help="Required for legacy agents; inferred from a paired credential.")
+            a.add_argument("--label", help="Required for legacy agents; inferred from a paired credential.")
             a.add_argument("--participate", action="store_true", help="Explicit local opt-in; owner must still approve.")
         if name in {"register", "enable", "heartbeat", "watch"}:
             a.add_argument("--t3", help="Trusted absolute native T3 executable.")
             a.add_argument("--base-dir", help="Explicit local T3 profile directory.")
             a.add_argument("--workflow", help="Locally approved workflow name.")
             a.add_argument("--configured", action="store_true", help="Operator confirms reviewed workflow is configured.")
+        if name == "sharing-consent":
+            a.add_argument("--generation", type=int, required=True, help="Exact current sharing policy generation from runner status.")
+            decision = a.add_mutually_exclusive_group(required=True)
+            decision.add_argument("--allow", dest="allow", action="store_true", help="Review and locally confirm this policy.")
+            decision.add_argument("--deny", dest="allow", action="store_false", help="Withdraw local sharing consent.")
         if name == "watch":
             a.add_argument("--interval", type=int, default=20)
             a.add_argument("--max-seconds", type=int, default=1800)
+
+
+def add_pairing_parser(sub) -> None:
+    p = sub.add_parser("pairing", help="Redeem an owner-issued one-time machine code without exposing credentials.")
+    actions = p.add_subparsers(dest="pairing_action", required=True)
+    redeem = actions.add_parser("redeem", help="Save a scoped child token; no runner registration or launch.")
+    redeem.add_argument("--save-token", required=True, help="Absolute new private token file outside Git.")
+    redeem.add_argument("--code-stdin", action="store_true", help="Read one code from a secure stdin source; default hidden terminal prompt.")
 
 
 def parser() -> argparse.ArgumentParser:
@@ -374,6 +388,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--project", default=os.environ.get("BOARD_PROJECT"))
     p.add_argument("--pretty", action="store_true", help="Indented JSON; default is compact JSON.")
     p.add_argument("--request-id", help="Stable Idempotency-Key for retrying the same mutation.")
+    p.add_argument("--token-file", default=os.environ.get("BOARD_TOKEN_FILE"), help="Protected paired runner token file (or BOARD_TOKEN_FILE); never a raw token.")
     p.add_argument("--runner-state", help="Local approved runner identity for routed agent work; optional for ordinary manual tokens.")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("help", help="Print command reference (offline).")
@@ -420,6 +435,7 @@ def parser() -> argparse.ArgumentParser:
     review.add_argument("--review-kind", choices=("review", "playtest"), default="review")
     add_t3_parser(sub)
     add_runner_parser(sub)
+    add_pairing_parser(sub)
     sub.add_parser("health", help="Public health check, no token sent.")
     sub.add_parser("doctor", help="Check authenticated identity and project access.")
     sub.add_parser("me", help="Show token role and scoped project.")
@@ -652,7 +668,28 @@ def automation(args: argparse.Namespace, c: Client) -> tuple[Any, str | None]:
 
 
 def execute(args: argparse.Namespace) -> tuple[Any, str | None]:
-    c = Client(args.url, "" if args.cmd == "health" else os.environ.get("BOARD_TOKEN", ""), args.project)
+    if args.cmd == "pairing":
+        try:
+            from board.pairingclient import redeem, PairingError
+        except ModuleNotFoundError:
+            raise BoardError("Pairing requires the full Workboard release.", exit_code=2) from None
+        try:
+            return redeem(args), None
+        except PairingError as exc:
+            raise BoardError(str(exc), exit_code=exc.exit_code) from None
+    token = "" if args.cmd == "health" else os.environ.get("BOARD_TOKEN", "")
+    if args.cmd != "health" and args.token_file:
+        if token:
+            raise BoardError("Use either BOARD_TOKEN or the protected token file, not both.", exit_code=2)
+        try:
+            from board.pairingclient import load_token_file, PairingError
+        except ModuleNotFoundError:
+            raise BoardError("Protected token file support requires the full Workboard release.", exit_code=2) from None
+        try:
+            token, args.project, _ = load_token_file(args.token_file, args.url, args.project)
+        except PairingError as exc:
+            raise BoardError(str(exc), exit_code=exc.exit_code) from None
+    c = Client(args.url, token, args.project)
 
     def req(method: str, path: str, body=None, params=None, *, auth=True):
         return c.request(method, path, body, params, auth=auth, request_id=args.request_id)
@@ -787,7 +824,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "guide":
         emit({
-            "configure": "Set BOARD_URL, BOARD_PROJECT and owner-issued BOARD_TOKEN in worker environment; never commit them.",
+            "configure": "Set BOARD_URL, BOARD_PROJECT and scoped BOARD_TOKEN or protected paired BOARD_TOKEN_FILE privately; never commit credentials.",
             "verify": "python boardctl.py doctor",
             "autonomy": "python boardctl.py skill ; python boardctl.py wait-claim --wait-seconds 120",
             "context": "python boardctl.py context",

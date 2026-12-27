@@ -24,6 +24,18 @@ not require a particular AI vendor or paid model service.
    action or execution of downloaded content, stop and seek approval from the
    actual owner. Never commit tokens, live databases or raw private task logs.
 
+## Human and machine credentials
+
+Use a scoped human sign-in for member/profile and sharing operations, never
+as a registered machine token. The member creates a short-lived one-time
+pairing code, redeems it locally with the matching Workboard CLI into a
+protected token file, and registers the child machine identity. Use global
+`--token-file` for the worker and keep the original private `--runner-state`.
+No secret goes into a prompt, task, URL, source or shared log. Pairing alone
+does not authorize a claim, provider invocation, or sharing. Separate local
+consent and owner approval apply. See
+[member workspace](https://github.com/KareszD/agent-workboard/blob/v0.3.0/docs/member-workspace.md).
+
 ## Registered runner identity and routing
 
 Respect the current project/task routing policy. Direct/manual claims remain
@@ -32,13 +44,13 @@ registered as a runner. If operating a registered CLI worker, use the same
 private global `--runner-state FILE` before every claim, renewal, checkpoint,
 release and submission. Do not bypass a pending, disabled, stale or pinned
 connection using another credential. Owner approval and local opt-in are
-separate. See [runner routing](https://github.com/KareszD/agent-workboard/blob/v0.2.5/docs/runner-routing.md).
+separate. See [runner routing](https://github.com/KareszD/agent-workboard/blob/v0.3.0/docs/runner-routing.md).
 
 ## Optional T3 Code runner
 
 Do not start a provider or dispatch a T3 workflow merely because a card
 suggests it. The operator must explicitly configure a trusted local workflow
-and authorize model use. See [T3 Code integration](https://github.com/KareszD/agent-workboard/blob/v0.2.5/docs/t3-code.md).
+and authorize model use. See [T3 Code integration](https://github.com/KareszD/agent-workboard/blob/v0.3.0/docs/t3-code.md).
 Board API tokens and lease receipts must never be embedded in T3 workflow
 input or prompts; the host adapter owns the claim and review handoff.
 

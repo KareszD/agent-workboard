@@ -49,13 +49,17 @@ active lease retains the claimed runner identity and all existing fences.
 ## Register a worker machine
 
 Use the matching full Workboard release (the local registration adapter
-requires the board module next to boardctl.py). Invite each PC as a separate
-project Agent credential in Members & setup. A Viewer cannot register, and
-an administrator token is not a worker token. One credential can register
-one runner; use a distinct token per PC rather than copying the same one
-across a team. Keep token, runner state and lease receipts private.
+requires the board module next to boardctl.py). Use [My workspace](member-workspace.md) to create and redeem a separate
+one-time code for each intended machine. The local CLI saves that child
+credential into a protected token file. A Viewer cannot pair a worker, and
+a human/administrator sign-in token is not a registered machine token. One
+machine credential can register one runner. Keep its file, runner state and
+lease receipts private.
 
-Set BOARD_URL, BOARD_PROJECT and BOARD_TOKEN as shown in the main README.
+Use the same trusted BOARD_URL with global --token-file (or BOARD_TOKEN_FILE)
+on the worker. The bound token file supplies the project and paired label/kind.
+Existing unadopted legacy worker credentials may continue using their original
+BOARD_TOKEN environment and explicit registration --label/--kind.
 Choose an existing private local directory outside all Git checkouts (owner
 only permissions; chmod 700 on Unix). Use a new absolute runner state path
 for this machine. Do not put its state or secrets in a repo, prompt, browser
@@ -68,15 +72,16 @@ Install nothing else if you already have a compatible local agent or Python
 script. Register without opting in to work:
 
 ```text
-python boardctl.py runner register --state "/private/path/to/runner.json" --label "My CLI worker" --kind cli
+python boardctl.py --url "https://work.example/board" --token-file "/private/path/to/machine-token" runner register --state "/private/path/to/runner.json"
 ```
 
-The registration is pending. The project owner/admin sees that name in
+The paired label and kind are inferred. Replace the illustrative board URL
+and private paths with the actual values. Registration is pending. The project owner/admin sees that name in
 Settings > Connections and approves it after confirming the member and
 machine identity. The operator then enables participation locally:
 
 ```text
-python boardctl.py runner enable --state "/private/path/to/runner.json"
+python boardctl.py --url "https://work.example/board" --token-file "/private/path/to/machine-token" runner enable --state "/private/path/to/runner.json"
 ```
 
 While available, keep sending bounded, model-free heartbeat observations.
@@ -84,14 +89,14 @@ The watch can run separately from actual agent work, and must be monitored
 if the process exits.
 
 ```text
-python boardctl.py runner watch --state "/private/path/to/runner.json" --interval 20 --max-seconds 1800
+python boardctl.py --url "https://work.example/board" --token-file "/private/path/to/machine-token" runner watch --state "/private/path/to/runner.json" --interval 20 --max-seconds 1800
 ```
 
 Only once the connection is approved, locally enabled and ready may that
 registered worker claim a routed task:
 
 ```text
-python boardctl.py --runner-state "/private/path/to/runner.json" wait-claim --wait-seconds 120
+python boardctl.py --url "https://work.example/board" --token-file "/private/path/to/machine-token" --runner-state "/private/path/to/runner.json" wait-claim --wait-seconds 120
 ```
 
 Use the **same global runner-state flag before the subcommand** on every
@@ -99,7 +104,7 @@ claim, renewal and fenced checkpoint, release and submit. For example, with
 BOARD_LEASE privately set from that actual claim:
 
 ```text
-python boardctl.py --runner-state "/private/path/to/runner.json" hook before-edit T-1
+python boardctl.py --url "https://work.example/board" --token-file "/private/path/to/machine-token" --runner-state "/private/path/to/runner.json" hook before-edit T-1
 ```
 
 Do not replace an expired or uncertain receipt, bypass routing or omit the
@@ -116,15 +121,15 @@ not proof a provider is signed in or authorized to spend quota.
 Register without starting any workflow:
 
 ```text
-python boardctl.py runner register --state "/private/path/to/runner.json" --label "My T3 worker" --kind t3 --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --configured
+python boardctl.py --url "https://work.example/board" --token-file "/private/path/to/machine-token" runner register --state "/private/path/to/runner.json" --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --configured
 ```
 
 After the owner approves, opt in locally and send bounded heartbeats using
 the same reviewed configuration:
 
 ```text
-python boardctl.py runner enable --state "/private/path/to/runner.json" --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --configured
-python boardctl.py runner watch --state "/private/path/to/runner.json" --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --configured --interval 20 --max-seconds 1800
+python boardctl.py --url "https://work.example/board" --token-file "/private/path/to/machine-token" runner enable --state "/private/path/to/runner.json" --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --configured
+python boardctl.py --url "https://work.example/board" --token-file "/private/path/to/machine-token" runner watch --state "/private/path/to/runner.json" --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --configured --interval 20 --max-seconds 1800
 ```
 
 There are no model/provider calls in the registration or readiness probe
@@ -133,8 +138,8 @@ and explicitly authorize one local T3 workflow start. Use separate private
 runner and dispatch state files:
 
 ```text
-python boardctl.py --runner-state "/private/path/to/runner.json" t3 plan --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard"
-python boardctl.py --runner-state "/private/path/to/runner.json" t3 run --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --state "/private/path/to/dispatch.json" --authorize-start
+python boardctl.py --url "https://work.example/board" --token-file "/private/path/to/machine-token" --runner-state "/private/path/to/runner.json" t3 plan --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard"
+python boardctl.py --url "https://work.example/board" --token-file "/private/path/to/machine-token" --runner-state "/private/path/to/runner.json" t3 run --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --state "/private/path/to/dispatch.json" --authorize-start
 ```
 
 Run/resume require the same runner identity and matching reviewed local
@@ -146,13 +151,13 @@ T3 starts may consume the provider's quota or incur its usage charges.
 Inspect the existing local registration:
 
 ```text
-python boardctl.py runner status --state "/private/path/to/runner.json"
+python boardctl.py --url "https://work.example/board" --token-file "/private/path/to/machine-token" runner status --state "/private/path/to/runner.json"
 ```
 
 To stop future local participation, disable the runner locally:
 
 ```text
-python boardctl.py runner disable --state "/private/path/to/runner.json"
+python boardctl.py --url "https://work.example/board" --token-file "/private/path/to/machine-token" runner disable --state "/private/path/to/runner.json"
 ```
 
 Local disable persists before sending the readiness withdrawal; owner
@@ -176,3 +181,15 @@ installed, server unreachable, workflow configuration unavailable, and
 revoked credential are separate concepts. Only a recent ready report and
 owner enablement make a registration eligible. All existing task locks,
 lease fences, maintenance controls and human review still apply.
+
+## Member-owned sharing
+
+Paired machines are private to the owning member by default. In My workspace,
+change Sharing settings only when you want other members' requests to be
+eligible. Choose the entire project or selected member identities, and opt
+into legacy unattributed tasks separately only when intended. Saving a new
+policy resets the generation; the local machine must acknowledge that exact
+policy using its own token file and runner state. See [member workspace](member-workspace.md)
+for local consent and withdrawal commands. Owner admission and fresh
+readiness remain independent. Existing leases can finish under their exact
+fences; sharing changes are not remote cancellation.

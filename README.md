@@ -49,13 +49,13 @@ not filesystem enforcement.
 Install Docker with a current Compose v2 release. Clone the repository and run:
 
 ```sh
-git clone --branch v0.2.5 https://github.com/KareszD/agent-workboard.git
+git clone --branch v0.3.0 https://github.com/KareszD/agent-workboard.git
 cd agent-workboard
 docker compose up -d --build --wait
 docker compose exec -T board python -m board init --name owner
 ```
 
-Use the published tag you intend to run (this guide corresponds to v0.2.5).
+Use the published tag you intend to run (this guide corresponds to v0.3.0).
 If your Compose lacks the `--wait` flag, upgrade Compose or check the health
 endpoint manually after starting.
 
@@ -187,26 +187,31 @@ Remove-Variable secret
 $env:BOARD_PROJECT = 'demo'
 ```
 
-### Invite team members from the board
+### Invite team members and pair machines
 
-As a signed-in administrator, open a project and select **Invite member**
-(the top bar, or **Members & setup**). Give the person or worker a name,
-choose exactly one project, and select **Viewer** (read-only, the default)
-or **Agent / worker** (can create tasks, claim work, checkpoint and submit
-evidence for review). Neither can manage members or approve work.
+Open **My workspace** to manage your personal member profile, connections,
+credentials and integration setup. Existing legacy human credentials can
+explicitly create a profile without changing their role or scope. A legacy
+credential already registered as a machine cannot be adopted as a human;
+invite a separate person account instead.
 
-The board returns their unique secret **once**. Copy the token and the
-sign-in or agent setup instructions separately; send the token through a
-private channel. The instructions contain no token. The recipient opens the
-board and signs in with their own token, or sets their scoped token in the
-CLI process environment. Nothing is sent automatically. Never include a
-token in a URL, project prompt, source repository or shared log.
+Administrators and mapped project owners can **Invite member** from the
+board. Choose one project and a human Viewer (read-only), Contributor/agent,
+or (administrator only) Project owner role. The personal sign-in token is
+shown once. Send it privately to the person; the board does not send anything
+automatically. Never copy a human token onto a machine as its runner identity.
 
-**Members & setup** lists active and revoked access metadata. Revoke a
-member's credential there whenever access should end. A lost token cannot be
-retrieved; revoke it and issue a new one. If creation times out, inspect the
-member list before retrying. Existing Owner/Administrator tokens can still be
-issued via the separate Advanced token flow (administrator only).
+A contributor or owner signs in, opens My workspace, creates a short-lived
+one-time pairing code for each machine, and redeems it locally into a protected
+machine-token file. Registration, owner approval, local participation and
+provider authorization are separate steps. T3 is optional; a non-T3 member can
+pair a generic CLI machine. Each machine token is independently revocable.
+
+See [My workspace and secure machine pairing](https://github.com/KareszD/agent-workboard/blob/v0.3.0/docs/member-workspace.md)
+for exact commands, sharing policy and local consent. Legacy direct credentials
+continue to work under their existing roles; they are not silently migrated or
+enrolled on upgrade. Advanced legacy token operations remain available to an
+administrator.
 
 For a path-prefixed reverse proxy, expose the service at a trailing-slash
 URL such as `https://work.example/team-board/`. Strip that prefix when
@@ -223,9 +228,9 @@ Domain attribute, and do not forward this cookie to unrelated services.
 Preserve the public Host and browser Origin; never synthesize an Origin from
 untrusted forwarded headers.
 
-### Issue tokens by CLI
+### Issue legacy tokens by CLI
 
-Issue a separate project-scoped token for each worker. The authenticated API
+For existing legacy integrations or deliberately provisioned advanced credentials, issue separate project-scoped tokens. The authenticated API
 works in both plain and managed modes; with the administrator credential and
 project environment configured above, use:
 
@@ -255,8 +260,9 @@ The CLI also supports administrator-managed token operations; see
 ### Agent or worker
 
 An existing worker does **not** need the server or Docker on its machine. It
-needs Python, the standalone `boardctl.py` from the same release, a reachable
-service URL, a project ID and its scoped token. Configure the process
+needs Python and a reachable service URL. Ordinary legacy commands support the standalone
+`boardctl.py`; member pairing, registered runner and T3 adapters require the full
+matching Workboard release. Use the paired machine token file for new workers. For legacy direct work, configure the process
 environment; don't keep the credential in a task or repository file.
 
 ```sh
@@ -343,15 +349,17 @@ approved machine. A pinned offline/disabled/unready machine never silently
 falls back to another one. Existing leases, review and owner holds remain
 authoritative.
 
-Each PC uses a dedicated project Agent token and a private local runner state.
+Each paired PC uses its dedicated machine credential file and a private local runner state.
 Registration starts pending owner approval; the worker must separately opt in
 and send recent readiness heartbeats. Ordinary direct CLI use remains
 available when the project policy permits it. T3 is optional; a non-T3 member
 can register an ordinary CLI runner too. Registered credentials must carry
 their registered runner identity on claims and lease operations.
 
-Read [Runner routing and connections](https://github.com/KareszD/agent-workboard/blob/v0.2.5/docs/runner-routing.md)
-for exact registration, heartbeat, approval and routing instructions. Settings
+Read [Runner routing and connections](https://github.com/KareszD/agent-workboard/blob/v0.3.0/docs/runner-routing.md)
+for exact registration, heartbeat, approval and routing instructions. Member-owned
+connections are private by default; cross-member sharing requires a board policy
+and matching local consent. Settings
 reports heartbeat recency and readiness as reported by each machine; it does
 not attest the provider account or control remote execution.
 
@@ -366,17 +374,30 @@ to the existing human review gate.
 - No T3 provider integration or model invocation happens on the board server.
 - Your operator explicitly configures the T3 executable, data directory,
   approved workflow/project, worktree and provider/model.
-- Register and enable the T3 worker with a scoped token and owner approval
+- Pair, register and enable the T3 worker with its own machine token and owner approval
   before a new run. Start only after the read-only local check and plan. Stop uncertain runs
   safely; do not assume cancelling a CLI call stopped the T3 agent.
 - T3 setup and provider authorization are prerequisites. Provider quota or
   charges follow the user's own T3/provider account.
 
-See [connect T3 Code](https://github.com/KareszD/agent-workboard/blob/v0.2.5/docs/t3-code.md) for the [reviewable workflow template](https://github.com/KareszD/agent-workboard/blob/v0.2.5/docs/integrations/t3/agent-workboard.ts),
+See [connect T3 Code](https://github.com/KareszD/agent-workboard/blob/v0.3.0/docs/t3-code.md) for the [reviewable workflow template](https://github.com/KareszD/agent-workboard/blob/v0.3.0/docs/integrations/t3/agent-workboard.ts),
 command examples, dry-run, recovery and limits. The template is also available
 offline via `python boardctl.py t3 template`; printing it does not install it.
 Nothing is installed or
 started merely by opening Members & setup in the browser.
+
+### Integration catalog and local MCP
+
+My workspace lists supported connection mechanisms for T3 Code, generic
+CLI, Codex, Claude Code and custom local API clients; ChatGPT/Dot requires
+a separately supported app connection. A catalog card is not proof of
+provider authorization or a live connection. The bundled local stdio MCP
+adapter starts read-only by default and requires an explicitly approved
+scoped environment credential or protected paired token file. It does not expose a hosted remote OAuth
+connector or automatically wake a Dot. See
+[the member workspace guide](https://github.com/KareszD/agent-workboard/blob/v0.3.0/docs/member-workspace.md)
+and [product roadmap](https://github.com/KareszD/agent-workboard/blob/v0.3.0/docs/roadmap.md)
+for supported and planned capabilities.
 
 See [AGENTS.md](AGENTS.md) for a concise handoff file that you can point an agent
 at. If the agent is setting up its **own** local instance on an authorized

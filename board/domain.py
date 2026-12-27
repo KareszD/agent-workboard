@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .auth import Auth, AuthError, MEMBER_RE, TOKEN_ID_RE
+
 
 class BoardError(Exception):
     def __init__(self, status: int, message: str):
@@ -295,6 +297,24 @@ CREATE TABLE IF NOT EXISTS workboard_runner_claims (
   FOREIGN KEY(project_id,runner_id) REFERENCES workboard_runners(project_id,id)
 );
 CREATE INDEX IF NOT EXISTS workboard_runner_claim_runner ON workboard_runner_claims(project_id,runner_id);
+CREATE TABLE IF NOT EXISTS workboard_task_requesters (
+  project_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  member_id TEXT NOT NULL,
+  PRIMARY KEY(project_id,task_id),
+  FOREIGN KEY(project_id,task_id) REFERENCES workboard_tasks(project_id,id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS workboard_runner_sharing (
+  project_id TEXT NOT NULL,
+  runner_id TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK(mode IN ('private','project','members')),
+  member_ids TEXT NOT NULL DEFAULT '[]',
+  include_unattributed INTEGER NOT NULL DEFAULT 0 CHECK(include_unattributed IN (0,1)),
+  generation INTEGER NOT NULL DEFAULT 0,
+  consent_generation INTEGER,
+  PRIMARY KEY(project_id,runner_id),
+  FOREIGN KEY(project_id,runner_id) REFERENCES workboard_runners(project_id,id) ON DELETE CASCADE
+);
 """
 
 
@@ -483,6 +503,66 @@ class Board:
             self._event(c, project, row["id"], "lease_expired", system, {"worker": row["worker"]}, at)
 
     @staticmethod
+    def _fresh_member_principal(c: sqlite3.Connection, principal: dict) -> dict:
+        identity = principal.get("id")
+        real_token = (isinstance(identity,str) and TOKEN_ID_RE.fullmatch(identity) and
+                      c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_tokens'").fetchone())
+        if principal.get("credential_kind") in ("human", "runner") or real_token:
+            try:
+                return Auth.fresh_principal(c, principal)
+            except AuthError as exc:
+                raise BoardError(exc.status, str(exc)) from None
+        return principal
+
+    @staticmethod
+    def _active_request_members(c: sqlite3.Connection, project: str) -> set[str]:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_members'").fetchone():
+            return set()
+        return {r[0] for r in c.execute("""SELECT m.id FROM auth_members m
+            LEFT JOIN auth_member_projects p ON p.member_id=m.id AND p.project_id=?
+            WHERE m.revoked_at IS NULL AND (m.admin=1 OR (p.revoked_at IS NULL AND p.role IN ('owner','agent')))""", (project,))}
+
+    @staticmethod
+    def _requesters(c: sqlite3.Connection, project: str) -> dict:
+        return {r["task_id"]:r["member_id"] for r in c.execute(
+            "SELECT task_id,member_id FROM workboard_task_requesters WHERE project_id=?", (project,))}
+
+    @staticmethod
+    def _requester_view(c: sqlite3.Connection, project: str, task_id: str) -> dict | None:
+        row = c.execute("SELECT member_id FROM workboard_task_requesters WHERE project_id=? AND task_id=?", (project,task_id)).fetchone()
+        if row is None:
+            return None
+        member = c.execute("SELECT name FROM auth_members WHERE id=?", (row["member_id"],)).fetchone()
+        return {"member_id":row["member_id"],"member_name":member["name"] if member else "Member"}
+
+    @staticmethod
+    def _sharing_view(row: sqlite3.Row | None, *, can_manage: bool, can_ack: bool) -> dict:
+        mode = row["mode"] if row else "private"
+        generation = row["generation"] if row else 0
+        return {"mode":mode, "member_ids":_decode(row["member_ids"],[]) if row else [],
+                "include_unattributed":bool(row["include_unattributed"]) if row else False,
+                "generation":generation, "consented":bool(row and mode!="private" and row["consent_generation"]==generation),
+                "can_manage":can_manage,"can_ack":can_ack}
+
+    @staticmethod
+    def _shared_request_allowed(runner: dict, requester: str | None, active_members: set[str]) -> bool:
+        owner = runner.get("member_id")
+        if owner is None:
+            # Historical unpaired runners preserve their explicitly configured
+            # 0.2.5 project-wide behavior. Never infer their human owner.
+            return True
+        if requester == owner:
+            return True
+        share = runner.get("sharing")
+        if not share or not share["consented"] or share["mode"] == "private":
+            return False
+        if requester is None:
+            return share["mode"] == "project" and share["include_unattributed"]
+        if requester not in active_members:
+            return False
+        return share["mode"] == "project" or (share["mode"] == "members" and requester in share["member_ids"])
+
+    @staticmethod
     def _runner_id(value: Any) -> str:
         if not isinstance(value, str) or not _RUNNER_ID.fullmatch(value):
             raise BoardError(400, "Invalid runner id")
@@ -492,7 +572,7 @@ class Board:
     def _safe_runner_label(label: str) -> bool:
         return bool(_RUNNER_LABEL.fullmatch(label) and
                     not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", label) and
-                    not label.casefold().startswith(("awb_", "aws_", "tok_", "runner_")))
+                    not label.casefold().startswith(("awb_", "aws_", "awp_", "tok_", "runner_", "member_", "pair_")))
 
     @staticmethod
     def _query_runner(query: dict) -> str | None:
@@ -535,22 +615,50 @@ class Board:
             rows = c.execute("""SELECT r.*, r.credential_name AS current_name, 0 AS revoked
                 FROM workboard_runners r WHERE r.project_id=? ORDER BY r.label,r.id""", (project,))
         registry = {}
+        has_member_auth = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_credential_grants'").fetchone()
+        shares = {r["runner_id"]:r for r in c.execute(
+            "SELECT * FROM workboard_runner_sharing WHERE project_id=?", (project,))}
         for r in rows:
-            online = bool(not r["revoked"] and 0 <= now - r["last_seen"] < _RUNNER_TTL)
+            revoked = bool(r["revoked"])
+            member_id = None
+            member_name = None
+            if has_member_auth:
+                grant = c.execute("""SELECT g.*,m.name AS member_name FROM auth_credential_grants g
+                    JOIN auth_members m ON m.id=g.member_id WHERE g.token_id=?""", (r["credential_id"],)).fetchone()
+                if grant is not None:
+                    member_id, member_name = grant["member_id"], grant["member_name"]
+                    # Dynamic parent/membership validation defends against
+                    # revoked grants even before any cached presence expires.
+                    token = c.execute("SELECT * FROM auth_tokens WHERE id=?", (r["credential_id"],)).fetchone()
+                    try:
+                        actual = Auth.principal_for_row(c, token)
+                        if (actual.get("credential_kind") != "runner" or actual.get("machine_label") != r["label"]
+                            or actual.get("machine_kind") != r["kind"]):
+                            revoked = True
+                    except AuthError:
+                        revoked = True
+            online = bool(not revoked and 0 <= now - r["last_seen"] < _RUNNER_TTL)
             name = r["current_name"] or r["credential_name"]
             if not self._safe_runner_label(name):
                 name = "Scoped agent"
-            status = ("revoked" if r["revoked"] else "pending" if r["approved_at"] is None
+            status = ("revoked" if revoked else "pending" if r["approved_at"] is None
                       else "disabled" if not r["enabled"] else "offline" if not online
                       else "ready" if r["reported_ready"] else "online_not_ready")
             registry[r["id"]] = {
                 "id": r["id"], "label": r["label"], "kind": r["kind"],
                 "credential_name": name,
                 "owned": r["credential_id"] == identity,
-                "enabled": bool(r["enabled"] and not r["revoked"]),
+                "enabled": bool(r["enabled"] and not revoked),
                 "registered_at": _iso(r["registered_at"]), "last_seen": _iso(r["last_seen"]),
                 "online": online, "reported_ready": bool(r["reported_ready"]),
                 "reason": r["reason"], "status": status, "active_task_id": None,
+                "member_id":member_id,"member_name":member_name,
+                "sharing":self._sharing_view(shares.get(r["id"]),
+                    can_manage=bool(not revoked and principal and principal.get("credential_kind")=="human" and
+                                    principal.get("role") in ("admin","owner","agent") and
+                                    member_id and principal.get("member_id")==member_id),
+                    can_ack=bool(principal and principal.get("credential_kind")=="runner" and
+                                 r["credential_id"]==identity and member_id)) if member_id else None,
             }
         active = {}
         for r in c.execute("""SELECT m.task_id,m.runner_id,m.lease_digest,t.lease_id,t.lease_expires
@@ -593,13 +701,15 @@ class Board:
             error = self._runner_unavailable(selected)
             if selected["active_task_id"] is not None and not error:
                 error = "Runner already owns active work"
-        elif any(r["owned"] for r in registry.values()):
+        elif any(r["owned"] for r in registry.values()) or (principal and principal.get("credential_kind")=="runner"):
             error = "Registered runner credential requires its explicit runner_id"
         return {
             "policy": self._policy(c, project), "registry": registry, "bindings": bindings,
             "overrides": {r["task_id"]: {"mode": r["mode"], "runner_id": r["runner_id"]}
                           for r in c.execute("SELECT * FROM workboard_task_routes WHERE project_id=?", (project,))},
             "selected": selected, "selection_error": error,
+            "requesters":self._requesters(c,project),
+            "active_request_members":self._active_request_members(c,project),
         }
 
     @staticmethod
@@ -616,11 +726,14 @@ class Board:
             reason = self._runner_unavailable(target) if target else "Pinned runner is unavailable"
             if reason:
                 blocked.append(reason)
+            elif not self._shared_request_allowed(target, ctx["requesters"].get(task_id), ctx["active_request_members"]):
+                blocked.append("Pinned runner owner has not shared this machine with the task requester")
             elif target["active_task_id"] is not None:
                 blocked.append("Pinned runner already owns active work")
         elif mode == "any" and not any(r["status"] == "ready" and r["active_task_id"] is None
+                                       and self._shared_request_allowed(r,ctx["requesters"].get(task_id),ctx["active_request_members"])
                                        for r in ctx["registry"].values()):
-            blocked.append("No approved online ready runner is available")
+            blocked.append("No approved online ready runner available for this requester")
         return {**route, "manual_allowed": mode in ("manual", "mixed"), "blocked_by": blocked}
 
     def _route_claim_error(self, ctx: dict, task_id: str) -> str | None:
@@ -638,10 +751,13 @@ class Board:
             return "Task is configured for manual claims only"
         elif route["mode"] == "pinned" and route["runner_id"] != selected["id"]:
             return "Task is pinned to a different runner"
+        elif not self._shared_request_allowed(selected, ctx["requesters"].get(task_id), ctx["active_request_members"]):
+            return "Runner owner has not shared this machine with the task requester"
         return None
 
     def _route_policy_body(self, c: sqlite3.Connection, project: str, body: dict, principal: dict,
-                           now: float, *, inherit: bool = False) -> dict:
+                           now: float, *, inherit: bool = False, requester: str | None = None,
+                           task_policy: bool = False) -> dict:
         self._permit(principal, "admin", "owner")
         _only(body, {"mode", "runner_id"})
         mode = body.get("mode")
@@ -654,6 +770,9 @@ class Board:
             target = registry.get(rid)
             if not target or not target["enabled"]:
                 raise BoardError(409, "Pin requires a locally registered, owner-enabled runner with an active credential")
+            requested_by = requester if task_policy else principal.get("member_id")
+            if not self._shared_request_allowed(target,requested_by,self._active_request_members(c,project)):
+                raise BoardError(409, "Runner owner has not shared this machine with the task requester")
         elif rid is not None:
             raise BoardError(400, "runner_id is allowed only with pinned mode")
         return {"mode": mode, "runner_id": rid}
@@ -661,14 +780,31 @@ class Board:
     def _registry_result(self, c: sqlite3.Connection, project: str, principal: dict, now: float,
                          rid: str | None = None) -> dict:
         registry, _ = self._runner_views(c, project, principal, now)
+        active_members = self._active_request_members(c,project)
+        def visible(runner: dict) -> dict:
+            # Personal sharing choices are only editable/read in detail by
+            # their human owner and exact local machine. Other project members
+            # can see whether their requests are admitted without exposing the
+            # complete personal allowlist.
+            view = dict(runner)
+            if runner.get("sharing"):
+                share = dict(runner["sharing"])
+                detail = share["can_manage"] or share["can_ack"]
+                share.update(member_ids_visible=bool(detail),allowed_member_count=len(share["member_ids"]),
+                             can_request=bool(self._role(principal) in ("admin","owner","agent") and
+                                 self._shared_request_allowed(runner,principal.get("member_id"),active_members)))
+                if not detail:
+                    share["member_ids"] = []
+                view["sharing"] = share
+            return view
         base = {"policy": self._policy(c, project), "online_ttl_seconds": _RUNNER_TTL}
         if rid is None:
-            return {**base, "runners": list(registry.values()),
+            return {**base, "runners": [visible(r) for r in registry.values()],
                     "can_manage": self._role(principal) in ("admin", "owner")}
         runner = registry.get(self._runner_id(rid))
         if runner is None:
             raise BoardError(404, "Runner not found")
-        return {**base, "runner": runner}
+        return {**base, "runner": visible(runner)}
 
     def runner_snapshot(self, project: str, tail: list[str], query: dict, principal: dict) -> dict:
         """Read-only registry/policy view; never refreshes worker presence or leases."""
@@ -681,6 +817,7 @@ class Board:
             c.execute("PRAGMA query_only=ON")
             c.execute("BEGIN")
             self._project(c, project)
+            principal = self._fresh_member_principal(c,principal)
             return self._registry_result(c, project, principal, time.time(), tail[1] if tail[0] == "runners" else None)
         finally:
             c.close()
@@ -696,6 +833,8 @@ class Board:
             return self._registry_result(c, project, principal, now)
         if method == "POST" and tail == ["runners", "register"]:
             self._permit(principal, "agent")
+            if principal.get("credential_kind") == "human":
+                raise BoardError(403, "Human member credentials cannot register machines; pair a scoped runner credential")
             _only(body, {"label", "kind", "ready", "reason"})
             label = _one_line(body.get("label", ""), "label", maximum=64, required=True)
             if not self._safe_runner_label(label):
@@ -703,6 +842,8 @@ class Board:
             kind = body.get("kind")
             if not isinstance(kind, str) or kind not in ("cli", "t3"):
                 raise BoardError(400, "kind must be cli or t3")
+            if principal.get("credential_kind") == "runner" and (principal.get("machine_label") != label or principal.get("machine_kind") != kind):
+                raise BoardError(403, "Runner registration must match the paired machine label and kind")
             ready, reason = self._runner_report(body)
             identity = self._principal_id(principal)
             row = c.execute("SELECT * FROM workboard_runners WHERE project_id=? AND credential_id=?",
@@ -738,6 +879,58 @@ class Board:
                 # Presence is coalesced in one row, not a permanent event or
                 # idempotency record per heartbeat.
                 return self._registry_result(c, project, principal, now, rid)
+            if len(tail) == 3 and tail[2] == "sharing" and method == "PATCH":
+                if row is None:
+                    raise BoardError(404, "Runner not found")
+                registry, _ = self._runner_views(c,project,principal,now)
+                share = registry[rid]["sharing"]
+                if not share or not share["can_manage"]:
+                    raise BoardError(403, "Only the owning human member can configure machine sharing")
+                _only(body,{"mode","member_ids","include_unattributed"})
+                mode = body.get("mode")
+                ids = body.get("member_ids",[])
+                unattributed = _bool(body.get("include_unattributed",False),"include_unattributed")
+                if not isinstance(mode,str) or mode not in ("private","project","members"):
+                    raise BoardError(400,"Invalid sharing mode")
+                if not isinstance(ids,list) or len(ids)>64 or any(not isinstance(mid,str) or not MEMBER_RE.fullmatch(mid) for mid in ids):
+                    raise BoardError(400,"member_ids must contain at most 64 valid member ids")
+                ids = sorted(set(ids)-{principal["member_id"]})
+                if mode!="members" and ids:
+                    raise BoardError(400,"Member allowlist is only valid for members mode")
+                if mode=="members" and not ids:
+                    raise BoardError(400,"Members mode requires another permitted member")
+                if unattributed and mode!="project":
+                    raise BoardError(400,"Unattributed legacy tasks require explicit project sharing")
+                if not set(ids)<=self._active_request_members(c,project):
+                    raise BoardError(400,"Sharing recipients must be active project members allowed to request work")
+                if mode!=share["mode"] or ids!=sorted(share["member_ids"]) or unattributed!=share["include_unattributed"]:
+                    generation = share["generation"]+1
+                    c.execute("""INSERT INTO workboard_runner_sharing(project_id,runner_id,mode,member_ids,include_unattributed,generation)
+                        VALUES(?,?,?,?,?,?) ON CONFLICT(project_id,runner_id) DO UPDATE SET mode=excluded.mode,
+                        member_ids=excluded.member_ids,include_unattributed=excluded.include_unattributed,
+                        generation=excluded.generation,consent_generation=NULL""",(project,rid,mode,_json(ids),int(unattributed),generation))
+                    self._event(c,project,None,"runner_sharing_changed",principal,{"runner_id":rid,"mode":mode,"generation":generation})
+                return self._registry_result(c,project,principal,now,rid)
+            if len(tail) == 3 and tail[2] == "sharing-consent" and method == "POST":
+                if row is None:
+                    raise BoardError(404,"Runner not found")
+                registry,_ = self._runner_views(c,project,principal,now)
+                share = registry[rid]["sharing"]
+                if not share or not share["can_ack"]:
+                    raise BoardError(403,"Only the exact paired local runner may consent to sharing")
+                _only(body,{"generation","allow"})
+                generation = _number(body.get("generation"),"generation",0,1000000000)
+                allow = _bool(body.get("allow"),"allow")
+                if generation!=share["generation"]:
+                    raise BoardError(409,"Sharing policy changed; inspect it before giving local consent")
+                if share["mode"]=="private":
+                    if allow:
+                        raise BoardError(409,"Private mode does not authorize shared use")
+                elif allow!=share["consented"]:
+                    c.execute("UPDATE workboard_runner_sharing SET consent_generation=? WHERE project_id=? AND runner_id=?",
+                              (generation if allow else None,project,rid))
+                    self._event(c,project,None,"runner_sharing_consent",principal,{"runner_id":rid,"generation":generation,"allow":allow})
+                return self._registry_result(c,project,principal,now,rid)
             if method == "PATCH" and len(tail) == 2:
                 self._permit(principal, "admin", "owner")
                 _only(body, {"enabled"})
@@ -758,8 +951,9 @@ class Board:
 
     def _task_route_edit(self, c: sqlite3.Connection, project: str, task_id: str, body: dict,
                          principal: dict, now: float) -> dict:
-        policy = self._route_policy_body(c, project, body, principal, now, inherit=True)
         row = self._task(c, project, task_id)
+        policy = self._route_policy_body(c, project, body, principal, now, inherit=True,
+                                         requester=self._requesters(c,project).get(task_id),task_policy=True)
         if row["status"] not in ("ready", "blocked"):
             raise BoardError(409, "Only ready or blocked tasks can change assigned routing")
         if policy["mode"] == "inherit":
@@ -770,6 +964,23 @@ class Board:
                       (project, task_id, policy["mode"], policy["runner_id"]))
         self._event(c, project, task_id, "task_routing_changed", principal, policy)
         return self._get_task_result(c, project, task_id)
+
+    def _adopt_request(self,c:sqlite3.Connection,project:str,task_id:str,body:dict,principal:dict) -> dict:
+        self._permit(principal,"admin","owner")
+        if principal.get("credential_kind")!="human":
+            raise BoardError(403,"A human member profile is required to adopt an unattributed task")
+        _only(body,set())
+        row = self._task(c,project,task_id)
+        if row["status"] not in ("ready","blocked"):
+            raise BoardError(409,"Only ready or blocked unattributed tasks can be adopted")
+        existing = self._requesters(c,project).get(task_id)
+        if existing and existing!=principal["member_id"]:
+            raise BoardError(409,"Existing task requester cannot be replaced")
+        if not existing:
+            c.execute("INSERT INTO workboard_task_requesters(project_id,task_id,member_id) VALUES(?,?,?)",
+                      (project,task_id,principal["member_id"]))
+            self._event(c,project,task_id,"task_requester_adopted",principal,{"member_id":principal["member_id"]})
+        return self._get_task_result(c,project,task_id)
 
     @staticmethod
     def _blocked(row: sqlite3.Row, others: list[sqlite3.Row]) -> tuple[list[str], list[str], list[dict]]:
@@ -837,7 +1048,7 @@ class Board:
             owner_hold=bool(row["owner_hold"]), claim=claim, claimable=row["status"] == "ready" and not blocked,
             blocked_by=blocked, blocked_dependencies=bad_deps, lock_conflicts=locks,
             checkpoint=_decode(row["checkpoint"], None), review_evidence=_decode(row["review_evidence"], None),
-            notes=notes, routing=routing,
+            notes=notes, routing=routing, requester=self._requester_view(c,row["project_id"],row["id"]),
         )
         if compact:
             total = c.execute(
@@ -915,7 +1126,8 @@ class Board:
         if "routing" in body:
             if not isinstance(body["routing"], dict):
                 raise BoardError(400, "routing must be an object")
-            routing = self._route_policy_body(c, project, body["routing"], principal, time.time(), inherit=True)
+            routing = self._route_policy_body(c, project, body["routing"], principal, time.time(), inherit=True,
+                                              requester=principal.get("member_id"),task_policy=True)
         fields = self._task_fields(body)
         if "title" not in fields:
             raise BoardError(400, "title is required")
@@ -930,6 +1142,9 @@ class Board:
         columns = ",".join(record)
         params = ",".join("?" for _ in record)
         c.execute(f"INSERT INTO workboard_tasks({columns}) VALUES({params})", tuple(record.values()))
+        if principal.get("member_id"):
+            c.execute("INSERT INTO workboard_task_requesters(project_id,task_id,member_id) VALUES(?,?,?)",
+                      (project,task_id,principal["member_id"]))
         if routing is not None and routing["mode"] != "inherit":
             c.execute("INSERT INTO workboard_task_routes(project_id,task_id,mode,runner_id) VALUES(?,?,?,?)",
                       (project, task_id, routing["mode"], routing["runner_id"]))
@@ -1113,13 +1328,17 @@ class Board:
             c.execute("PRAGMA query_only=ON")
             c.execute("BEGIN")
             self._project(c, project)
+            principal = self._fresh_member_principal(c,principal)
             now = time.time()
             route_ctx = self._route_context(c, project, principal, now, self._query_runner(query))
             # Read-only marker observes readiness, presence timeout, revocation
             # and capacity changes even without a task/history event.
             marker = (*self._agent_marker(c, project, now),
-                      tuple((r["id"], r["status"], r["online"], r["reason"], r["active_task_id"])
-                            for r in route_ctx["registry"].values()))
+                      tuple((r["id"], r["status"], r["online"], r["reason"], r["active_task_id"],
+                             r["sharing"]["generation"] if r["sharing"] else 0,
+                             r["sharing"]["consented"] if r["sharing"] else False)
+                            for r in route_ctx["registry"].values()),
+                      tuple(sorted(route_ctx["active_request_members"])))
             if marker == previous:
                 return None, marker
             raw = c.execute(
@@ -1209,6 +1428,8 @@ class Board:
         c = self._connect()
         try:
             c.execute("PRAGMA query_only=ON")
+            c.execute("BEGIN")
+            principal = self._fresh_member_principal(c,principal)
             row = self._task(c, project, task_id)
             self._assert_lease(row, {"lease_id": lease_id}, principal, time.time())
             self._assert_runner_claim(c, project, row, runner_id)
@@ -1447,6 +1668,10 @@ class Board:
                     if query:
                         raise BoardError(400, "Task routing does not accept query parameters")
                     return self._task_route_edit(c, project, task_id, body, principal, now)
+                if method == "POST" and action == "requester":
+                    if query:
+                        raise BoardError(400,"Task requester adoption does not accept query parameters")
+                    return self._adopt_request(c,project,task_id,body,principal)
                 if method == "POST" and action in ("claim", "heartbeat", "release", "checkpoint", "submit"):
                     return self._lease_action(c, project, task_id, action, body, principal, now)
                 if method == "POST" and action in ("approve", "rework", "revoke"):
@@ -1486,11 +1711,13 @@ class Board:
             # records. They are small, authenticated, atomic registry actions.
             with self._tx() as c:
                 self._project(c, project_id)
+                principal = self._fresh_member_principal(c,principal)
                 return self._registry_mutation(c, project_id, method, tail, body, principal, time.time())
         error: BoardError | None = None
         result: dict = {}
         with self._tx() as c:
             self._project(c, project_id)
+            principal = self._fresh_member_principal(c,principal)
             now = time.time()
             self._expire(c, project_id, now)
             # Even a failed user action should persist expiry cleanup, while any

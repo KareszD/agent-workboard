@@ -7,9 +7,12 @@ enums only. Model/provider/profile/checkout configuration stays local.
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
+import sys
 import re
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,11 +23,16 @@ RUNNER = re.compile(r"runner_[0-9a-f]{32}\Z")
 KINDS = {"cli", "t3"}
 
 
-def agent_identity(c):
+def agent_profile(c):
     value, _ = c.request("GET", "/me")
     if not isinstance(value, dict) or value.get("role") != "agent" or value.get("project") != c.project:
         raise RunnerError("Runner registration requires a dedicated project-scoped Agent token.", exit_code=5)
-    return t3bridge.safe_id(value.get("id"))
+    t3bridge.safe_id(value.get("id"))
+    return value
+
+
+def agent_identity(c):
+    return agent_profile(c)["id"]
 
 
 def local_state(path):
@@ -36,7 +44,7 @@ def local_state(path):
         import json
         s = json.loads(path.read_text(encoding="utf-8"))
         allowed = {"schema", "kind", "label", "board", "principal_id", "config", "participate",
-                   "configured", "runner_id"}
+                   "configured", "runner_id", "sharing_generation", "sharing_allowed", "sharing_intent"}
         if (not isinstance(s, dict) or set(s) - allowed or s.get("schema") != 1
                 or s.get("kind") not in KINDS or type(s.get("participate")) is not bool
                 or type(s.get("configured")) is not bool
@@ -47,6 +55,16 @@ def local_state(path):
         t3bridge.safe_id(s.get("principal_id"))
         if "runner_id" in s and not RUNNER.fullmatch(s["runner_id"]):
             raise ValueError
+        if ("sharing_generation" in s) != ("sharing_allowed" in s):
+            raise ValueError
+        if "sharing_generation" in s and (type(s["sharing_generation"]) is not int
+                or not 0 <= s["sharing_generation"] <= 1000000000
+                or type(s["sharing_allowed"]) is not bool):
+            raise ValueError
+        if "sharing_intent" in s and (not isinstance(s["sharing_intent"], str)
+                or not re.fullmatch(r"[a-f0-9]{32}", s["sharing_intent"])
+                or s.get("sharing_allowed") is not False):
+            raise ValueError
         return s
     except (OSError, ValueError, TypeError, RunnerError):
         raise RunnerError("Local runner state is missing, invalid or not private.", exit_code=4) from None
@@ -56,7 +74,7 @@ def safe_label(value):
     # Friendly owner-chosen label, not automatic host/path/IP enumeration.
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}", value):
         raise RunnerError("Runner label must be 1..64 letters, numbers, spaces, dots, dashes or underscores.", exit_code=2)
-    if re.match(r"(?i)^(?:awb|aws|tok)_[A-Za-z0-9_-]+$", value):
+    if re.match(r"(?i)^(?:awb|aws|awp|tok)_[A-Za-z0-9_-]+$", value):
         raise RunnerError("Use a friendly label, not a credential.", exit_code=2)
     try:
         ipaddress.ip_address(value)
@@ -183,11 +201,15 @@ class LocalRunner:
 
     def validate_status(self, data, *, require_ready=False):
         runner = data.get("runner") if isinstance(data, dict) else None
-        if not isinstance(runner, dict) or runner.get("id") != self.id or runner.get("owned") is not True:
+        if not isinstance(runner, dict) or runner.get("id") != self.id or runner.get("owned") is not True or runner.get("kind") != self.s["kind"]:
             raise RunnerError("Runner identity is not confirmed.", exit_code=5)
         if require_ready and not (self.s["participate"] and runner.get("enabled") is True
                                  and runner.get("online") is True and runner.get("reported_ready") is True):
             raise RunnerError("Runner is locally disabled, awaiting owner approval, stale, or not ready. No dispatch.", exit_code=4)
+        sharing = runner.get("sharing")
+        if require_ready and isinstance(sharing, dict) and sharing.get("consented") is True:
+            if self.s.get("sharing_generation") != sharing.get("generation") or self.s.get("sharing_allowed") is not True:
+                raise RunnerError("Shared use is not acknowledged in this local state. Review the current policy and consent or deny before new work.", exit_code=4)
         return data
 
     def heartbeat(self, report):
@@ -195,8 +217,8 @@ class LocalRunner:
         return self.validate_status(data)
 
     def gate(self, *, kind=None, args=None, refresh=False):
-        # Re-read atomic local consent, not cached state, before every claim
-        # and lease guard. A local disable takes effect without restarting.
+        # Re-read atomic local consent, not cached state, before new admission.
+        # An existing exact lease may finish normally after admission pause.
         self.load()
         if kind is not None and self.s["kind"] != kind:
             raise RunnerError("Runner type does not match this local dispatch.", exit_code=4)
@@ -222,12 +244,22 @@ class LocalRunner:
         return data
 
     def register(self, args):
-        kind = args.kind
-        label = safe_label(args.label)
+        profile = agent_profile(self.c)
+        identity = profile["id"]
+        kind, label = args.kind, args.label
+        if profile.get("credential_kind") == "human":
+            raise RunnerError("Human member credentials cannot register machines; redeem a paired child credential.", exit_code=5)
+        if profile.get("credential_kind") == "runner":
+            paired_kind, paired_label = profile.get("machine_kind"), profile.get("machine_label")
+            if kind not in {None, paired_kind} or label not in {None, paired_label}:
+                raise RunnerError("Runner label/kind must match the one-time pairing.", exit_code=5)
+            kind, label = paired_kind, paired_label
+        elif kind is None or label is None:
+            raise RunnerError("Legacy Agent credentials require explicit --kind and --label.", exit_code=2)
+        label = safe_label(label)
         if self.c.token and self.c.token in label:
             raise RunnerError("Use a friendly label, not the current credential.", exit_code=2)
         config = local_config(kind, args)
-        identity = agent_identity(self.c)
         # Bind label/config before server mutation; repeating the exact local
         # state can recover a lost register response without creating a runner.
         with t3bridge.lock_state(self.path):
@@ -288,15 +320,78 @@ class LocalRunner:
             detail["participating"] = False
         return {**data, "local": detail}
 
+    def sharing_consent(self, args):
+        generation = t3bridge.bounded(args.generation, 0, 1000000000, "Sharing generation")
+        allow = args.allow is True
+        if not allow:
+            # Local denial applies before the network round trip; a missed
+            # server reply cannot silently re-authorize shared admission.
+            with t3bridge.lock_state(self.path):
+                self.load(verify=False)
+                self.s["sharing_generation"] = generation
+                self.s["sharing_allowed"] = False
+                self.s.pop("sharing_intent", None)
+                self.save()
+        self.load()
+        data = self.validate_status(self.status())
+        share = data["runner"].get("sharing")
+        if not isinstance(share, dict) or share.get("can_ack") is not True:
+            raise RunnerError("Only the exact paired local runner may acknowledge sharing.", exit_code=5)
+        if share.get("generation") != generation:
+            raise RunnerError("Sharing policy changed; run runner status and review the current generation.", exit_code=4)
+        if allow:
+            if share.get("mode") not in {"project", "members"} or share.get("member_ids_visible") is not True or not isinstance(share.get("member_ids"), list):
+                raise RunnerError("Private or invalid sharing policy cannot be approved.", exit_code=4)
+            if not sys.stdin.isatty():
+                raise RunnerError("Allowing shared machine use requires an interactive local terminal confirmation.", exit_code=2)
+            policy = {k: share[k] for k in ("mode", "member_ids", "include_unattributed", "generation")}
+            print("Review this exact machine sharing policy:", file=sys.stderr)
+            print(json.dumps(policy, ensure_ascii=True, indent=2), file=sys.stderr)
+            print("Type ALLOW to consent to this policy on this local machine:", file=sys.stderr, flush=True)
+            if sys.stdin.readline(64).strip() != "ALLOW":
+                raise RunnerError("Sharing consent not granted.", exit_code=2)
+            intent = uuid.uuid4().hex
+            with t3bridge.lock_state(self.path):
+                self.load(verify=False)
+                self.s["sharing_generation"] = generation
+                self.s["sharing_allowed"] = False
+                self.s["sharing_intent"] = intent
+                self.save()
+        receipt = self.validate_status(self.req("POST", "/" + self.id + "/sharing-consent",
+                                                {"generation": generation, "allow": allow}))
+        result = receipt["runner"].get("sharing")
+        if not isinstance(result, dict) or result.get("generation") != generation or result.get("consented") is not allow:
+            raise RunnerError("Sharing consent outcome uncertain; inspect runner status.", exit_code=4)
+        if allow:
+            superseded = False
+            with t3bridge.lock_state(self.path):
+                self.load(verify=False)
+                if self.s.get("sharing_intent") != intent:
+                    superseded = True
+                else:
+                    self.s["sharing_generation"] = generation
+                    self.s["sharing_allowed"] = True
+                    self.s.pop("sharing_intent", None)
+                    self.save()
+            if superseded:
+                try:
+                    self.req("POST", "/" + self.id + "/sharing-consent", {"generation": generation, "allow": False})
+                finally:
+                    raise RunnerError("Local sharing decision was superseded; inspect current status.", exit_code=4)
+        return {**receipt, "local": {"sharing_generation": generation, "sharing_allowed": allow}}
+
     def action(self, args):
         action = args.runner_action
+        if action == "sharing-consent":
+            return self.sharing_consent(args)
         if action == "register":
             return self.register(args)
         if action == "status":
             self.load()
             return {**self.validate_status(self.status()), "local": {
                 "kind": self.s["kind"], "participating": self.s["participate"],
-                "configured": self.s["configured"]}}
+                "configured": self.s["configured"], "sharing_generation": self.s.get("sharing_generation"),
+                "sharing_allowed": self.s.get("sharing_allowed", False)}}
         if action == "disable":
             # Persist local off before attempting any network mutation.
             with t3bridge.lock_state(self.path):

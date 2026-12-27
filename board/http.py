@@ -100,7 +100,18 @@ class WorkboardServer(ThreadingHTTPServer):
         self.agent_condition = threading.Condition()
         self.agent_generation = 0
         self.agent_waiters: set[str] = set()
+        # Bounded global pairing redemption budget; no IP address, code or
+        # credential is retained in this ephemeral rate limiter.
+        self.pairing_attempts: list[float] = []
         super().__init__(address, Handler)
+
+    def admit_pairing_attempt(self):
+        # Caller holds update.lock, which serializes authenticated mutations.
+        now = time.monotonic()
+        self.pairing_attempts[:] = [at for at in self.pairing_attempts if now - at < 60]
+        if len(self.pairing_attempts) >= 120:
+            raise AuthError(429, "pairing redemption capacity reached; retry later")
+        self.pairing_attempts.append(now)
 
     def signal_agent_change(self):
         with self.agent_condition:
@@ -407,6 +418,10 @@ class Handler(BaseHTTPRequestHandler):
         auth, board = self.server.auth, self.server.board
         if parts == ["me"] and method == "GET":
             return 200, principal
+        if parts == ["account", "profile"]:
+            if query:
+                raise AuthError(400, "profile does not accept query parameters")
+            return 200, auth.profile(principal, method, body)
         if parts == ["update", "status"] and method == "GET":
             return 200, self.server.update.status(principal)
         if parts == ["update", "install"] and method == "POST":
@@ -447,6 +462,16 @@ class Handler(BaseHTTPRequestHandler):
                 raise AuthError(403, "token is not scoped to this project")
             if not board.has_project(project):
                 raise AuthError(404, "project not found")
+            if tail and tail[0] in ("members", "credentials", "pairings"):
+                if query:
+                    raise AuthError(400, "member control endpoints do not accept query parameters")
+                if tail[0] == "members":
+                    result = auth.project_members(project, tail[1:], method, body, principal)
+                elif tail[0] == "credentials":
+                    result = auth.project_credentials(project, tail[1:], method, body, principal)
+                else:
+                    result = auth.project_pairings(project, tail[1:], method, body, principal)
+                return (201 if method == "POST" else 200), result
             if principal["role"] == "viewer" and method != "GET":
                 raise AuthError(403, "viewer tokens are read-only")
             result = board.dispatch(method, project, tail, query, body, principal)
@@ -575,6 +600,16 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 2 and parts[0] == "session" and parts[1] in {"login", "logout", "renew"}:
             gate.assert_admission(method, parts)
             return self.browser_session(parts[1], query, body)
+        if parts == ["pairings", "redeem"]:
+            gate.assert_admission(method, parts)
+            if method != "POST" or query:
+                raise AuthError(405, "pairing redemption requires POST without query parameters")
+            # The one-time code is the entire authorization. Reject ambient
+            # credentials, and never cache the plaintext issued child bearer.
+            if self.authorization_header() is not None or self.session_cookie() is not None:
+                raise AuthError(403, "redeem a pairing code from the local machine without a browser session or bearer")
+            self.server.admit_pairing_attempt()
+            return self.respond(201, self.server.auth.redeem_pairing(body))
         principal, browser_session = self.principal()
         gate.assert_admission(method, parts)
         if method == "HEAD":
@@ -590,7 +625,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, self.server.board.runner_snapshot(parts[1], parts[2:], query, principal))
         runner_report = method == "POST" and parts[:1] == ["projects"] and (
             (len(parts) == 4 and parts[2:] == ["runners", "register"]) or
-            (len(parts) == 5 and parts[2] == "runners" and parts[4] == "heartbeat")
+            (len(parts) == 5 and parts[2] == "runners" and parts[4] in ("heartbeat", "sharing-consent"))
         )
         if runner_report and browser_session is not None:
             raise AuthError(403, "Local runner registration and heartbeat require a scoped agent bearer")
@@ -598,7 +633,11 @@ class Handler(BaseHTTPRequestHandler):
         if parts[:1] == ["projects"] and len(parts) >= 2:
             if principal["role"] != "admin" and principal["project"] != parts[1]:
                 raise AuthError(403, "token is not scoped to this project")
-        if method in {"POST", "PATCH", "DELETE"} and principal["role"] == "viewer":
+        self_security = parts == ["account", "profile"] or (
+            method == "DELETE" and len(parts) == 4 and parts[0] == "projects" and parts[2] == "credentials"
+            and principal.get("credential_kind") == "human"
+        )
+        if method in {"POST", "PATCH", "DELETE"} and principal["role"] == "viewer" and not self_security:
             raise AuthError(403, "viewer tokens are read-only")
         # Stable replay fence for mutations. Token secrets and setup responses
         # are intentionally never persisted in the replay table.
@@ -607,7 +646,10 @@ class Handler(BaseHTTPRequestHandler):
             raise AuthError(400, "ambiguous Idempotency-Key")
         # Register is idempotent by unique scoped credential; heartbeat
         # coalesces one row. Never fill durable mutation fences with presence.
-        key = keys[0] if keys and not runner_report and method in {"POST", "PATCH", "DELETE"} and parts[:1] == ["projects"] else None
+        auth_control = len(parts) >= 3 and parts[0] == "projects" and parts[2] in ("members", "credentials", "pairings")
+        # Member invites/pairing creation return one-time secrets. Like the
+        # existing token issue endpoint, these never allocate replay receipts.
+        key = keys[0] if keys and not runner_report and not auth_control and method in {"POST", "PATCH", "DELETE"} and parts[:1] == ["projects"] else None
         agent_action = method == "POST" and len(parts) == 4 and parts[0] == "projects" and parts[2:] in (
             ["agent", "claim"], ["agent", "renew"],
         )

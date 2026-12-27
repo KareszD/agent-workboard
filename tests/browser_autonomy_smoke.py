@@ -73,7 +73,7 @@ class BrowserAutonomy(InvitationContract):
                     self.assertEqual("--authorize-start" in copied, sub in ("run", "resume"))
                     self.assertEqual("--state" in copied, sub in ("run", "status", "resume", "stop"))
                     self.assertEqual("--runner-state" in copied, sub!="doctor")
-                self.assertTrue(browser.js("Array.from(document.querySelectorAll('.t3-panel button')).every(b=>b.hasAttribute('data-copy')||b.dataset.viewLink==='settings')"))
+                self.assertTrue(browser.js("Array.from(document.querySelectorAll('.t3-panel button')).every(b=>b.hasAttribute('data-copy')||['settings','member'].includes(b.dataset.viewLink))"))
                 self.assertTrue(browser.js("document.querySelector('.t3-panel').innerText.includes('Local setup required')"))
                 self.assertIn(base, browser.js("document.querySelector('.t3-mapping').innerText"))
                 self.assertIn(browser.js("state.project"), browser.js("document.querySelector('.t3-mapping').innerText"))

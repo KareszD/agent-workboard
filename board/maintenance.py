@@ -230,6 +230,17 @@ class UpdateGate:
             if not safe_read:
                 raise AuthError(503, "board is paused for a verified update; retry after restart")
         if self.claims_paused() and method == "POST":
+            # Do not issue one-time member/machine credentials while a
+            # managed restart is pending. Revocation and existing terminal
+            # work remain available; no orphan code/receipt on cutover.
+            fresh_grant = parts == ["pairings","redeem"] or (
+                parts[:1] == ["projects"] and (
+                    (len(parts)==3 and parts[2] in ("members","pairings")) or
+                    (len(parts)==5 and parts[2]=="members" and parts[4]=="credentials")
+                )
+            )
+            if fresh_grant:
+                raise AuthError(503,"update queued; new member and machine credentials are paused")
             claim = (
                 len(parts) == 4 and parts[0] == "projects" and parts[2:] in (["tasks", "claim-next"], ["agent", "claim"])
                 or len(parts) == 5 and parts[0] == "projects" and parts[2] == "tasks" and parts[4] == "claim"

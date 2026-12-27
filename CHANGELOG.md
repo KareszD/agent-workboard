@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.2
+
+- Persistent browser sign-in on personal devices, using hash-only opaque
+  HttpOnly browser sessions scoped to the original API credential. No raw
+  access token in browser storage. Remember preference, token change and
+  verified sign-out in Settings on desktop and mobile.
+- Browser session expiry/renewal, immediate parent-token revocation, strict
+  same-origin cookie mutation checks and cross-tab identity fencing. Existing
+  explicit bearer CLI/API contracts and managed update admission are preserved.
+- HTTPS/path-prefix and pinned loopback development configuration guidance;
+  regression coverage for browser restart, account switch, revocation,
+  session persistence, CSRF, freeze/rollback and container recreation.
+
 ## 0.2.1
 
 - Administrator-only **Invite member** flow from the desktop and mobile

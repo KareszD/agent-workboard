@@ -26,6 +26,34 @@ host's access and approval policy.
 - Keep a single service instance per SQLite database on a local disk. Do not
   mount Docker sockets, credential folders or a worker's checkout into the board.
 
+## Browser sign-in
+
+- Browser credentials are distinct random opaque HttpOnly cookies, stored
+  as hashes tied to an active API token. The raw API token is exchanged once;
+  never place tokens/cookies in URL parameters, browser storage, logs or
+  screenshots. Secure HTTPS cookies are scoped to the canonical API path,
+  with SameSite=Strict and no Domain attribute.
+- Remembered sessions renew explicitly through an authenticated mutation,
+  have a 90-day idle window and a one-year absolute limit; session-only
+  cookies expire server-side within 24 hours. Every request checks parent
+  token revocation and expiry without touching session rows on GET. Sign-out
+  revokes this browser session; changing tokens revokes its previous session
+  only after validating the replacement, not the original API credential.
+- Cookie-auth mutations require a matching Origin, non-simple browser
+  header, and the current nonsecret identity ID. There is no CORS support
+  or fallback from invalid explicit bearer to a cookie. Login/switch/logout
+  require same-origin checks, and managed maintenance blocks session writes.
+- Browser sign-in on plaintext is restricted to loopback development.
+  For HTTPS deployment, preserve the validated public Host/Origin and
+  preferably pin BOARD_BROWSER_ORIGIN. For a path prefix, rewrite only the
+  Workboard session cookie path on issuance and deletion; keep its other
+  attributes and do not forward it to other services. Do not trust arbitrary
+  forwarded headers or expose the raw listener.
+- Backups contain session digests and private task data. A restore can
+  restore older active session rows (as with API token revocations); if a
+  credential may have been compromised after the snapshot, revoke its
+  parent token again after restoring and issue a new credential privately.
+
 ## Managed release installation
 
 Managed mode is explicit local enrollment. It gives the immutable supervisor

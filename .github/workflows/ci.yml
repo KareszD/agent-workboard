@@ -51,7 +51,7 @@ jobs:
           python -c "import json; d=json.load(open('/tmp/board-ci-init.json')); assert d.get('token')"
           test "$(docker compose exec -T board id -u)" != 0
           docker compose exec -T board test -f /data/update/.managed-enabled
-          BOARD_MANAGED_UPDATES=auto docker compose up --detach --force-recreate --wait --wait-timeout 60
+          python tests/container_session_smoke.py --confirm-disposable-ci --token-file /tmp/board-ci-init.json
           curl --fail --silent http://127.0.0.1:8765/health | python -c "import sys,json; assert json.load(sys.stdin)['setup_required'] is False"
           docker compose exec -T board test -f /data/update/.managed-enabled
       - name: Stop disposable instance

@@ -226,7 +226,7 @@ class SecurityAcceptance(unittest.TestCase):
         self.deny(self.server.request("POST", "/setup",
                   {"name": "unexpected", "setup_token": "bogus"},
                   key=uuid.uuid4().hex), (401, 403, 404, 409))
-        # Cookie-only requests must not authenticate; this API uses bearer auth.
+        # An arbitrary legacy cookie must not authenticate as an API bearer.
         self.deny(self.req("POST", "/tasks", {"title": "cookie-only"},
                            extra_headers={"Cookie": "token=" + self.owner}), (401, 403))
 

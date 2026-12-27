@@ -29,9 +29,12 @@ CHROME=Path(os.environ.get("CHROME_PATH",r"C:\Program Files\Google\Chrome\Applic
 
 
 class Browser:
-    def __init__(self):
-        self.temp=tempfile.TemporaryDirectory(prefix="workboard-chrome-invite-")
-        self.profile=Path(self.temp.name)
+    def __init__(self,profile=None):
+        self.temp=tempfile.TemporaryDirectory(prefix="workboard-chrome-invite-") if profile is None else None
+        self.profile=Path(self.temp.name) if self.temp else Path(profile)
+        # Reopening a dedicated synthetic profile must wait for the fresh
+        # browser's debug endpoint, not reuse its previous process receipt.
+        (self.profile/"DevToolsActivePort").unlink(missing_ok=True)
         self.process=subprocess.Popen([
             str(CHROME), "--headless=new", "--remote-debugging-port=0",
             "--remote-allow-origins=*", "--no-first-run",
@@ -66,7 +69,7 @@ class Browser:
         if self.process.poll() is None:
             try:self.process.wait(timeout=10)
             except subprocess.TimeoutExpired:self.process.terminate();self.process.wait(timeout=10)
-        self.temp.cleanup()
+        if self.temp:self.temp.cleanup()
 
     def call(self,method,params=None):
         self.serial+=1
@@ -96,16 +99,17 @@ class Browser:
     def wait_js(self,expr,label):
         self.wait(lambda:self.js(expr),label)
 
-    def navigate(self,url,width=1280,height=800):
+    def navigate(self,url,width=1280,height=800,expect_login=True):
         self.call("Emulation.setDeviceMetricsOverride",{"width":width,"height":height,"deviceScaleFactor":1,"mobile":width<600})
         self.call("Page.navigate",{"url":url})
-        self.wait_js("!!document.querySelector('[data-form=login]')","login form")
+        if expect_login:self.wait_js("!!document.querySelector('[data-form=login]')","login form")
+        else:self.wait_js("typeof state!=='undefined' && state.me!==null && !state.loading && !document.querySelector('#modal').open","remembered browser session")
         # Capture explicit copy calls without touching the actual system clipboard.
         self.js("Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async text=>{window.__testClipboard=text}})")
         self.js("localStorage.setItem('workboard.autoUpdate','no')")
 
-    def login(self,token):
-        self.js("document.querySelector('#field-token').value="+json.dumps(token)+";document.querySelector('[data-form=login]').requestSubmit()")
+    def login(self,token,remember=True):
+        self.js("document.querySelector('#field-token').value="+json.dumps(token)+";document.querySelector('[data-form=login] input[name=remember]').checked="+str(remember).lower()+";document.querySelector('[data-form=login]').requestSubmit()")
         self.wait_js("state.me!==null && state.projects.length>0 && !state.loading && !document.querySelector('#modal').open","signed in board")
 
     def invite(self,name,role,project):
@@ -141,6 +145,7 @@ class PrefixProxy:
         self.resume=threading.Event()
         self.delay_next=False
         self.drop_next=False
+        self.fail_login_next=False
         outer=self
 
         class Handler(BaseHTTPRequestHandler):
@@ -161,6 +166,9 @@ class PrefixProxy:
                 elif path.startswith(outer.mount+"/api/v1/"):target=path[len(outer.mount):]
                 else:self.send_error(404);return
                 if u.query:target+="?"+u.query
+                if target=="/api/v1/session/login" and self.command=="POST" and outer.fail_login_next:
+                    outer.fail_login_next=False
+                    self.send_error(503);return
                 n=int(self.headers.get("Content-Length","0"))
                 body=self.rfile.read(n) if n else None
                 headers={k:v for k,v in self.headers.items() if k.lower() not in ("connection","host","accept-encoding")}
@@ -183,9 +191,11 @@ class PrefixProxy:
                         outer.resume.wait(10)
                     self.send_response(resp.status)
                     for k,v in resp.getheaders():
+                        if k.lower()=="set-cookie" and v.startswith("awb_session="):
+                            v=v.replace("Path=/api/v1/", "Path="+outer.mount+("/" if outer.bridged else "/api/v1/"))
                         if k.lower() not in ("content-length","date","server","connection","transfer-encoding"):self.send_header(k,v)
                     self.send_header("Content-Length",str(len(data)));self.end_headers()
-                    with contextlib.suppress(BrokenPipeError,ConnectionResetError):
+                    with contextlib.suppress(BrokenPipeError,ConnectionResetError,ConnectionAbortedError):
                         self.wfile.write(data)
                 finally:conn.close()
 

@@ -16,6 +16,12 @@ from pathlib import Path
 
 ROLES = {"admin", "owner", "agent", "viewer"}
 TOKEN_RE = re.compile(r"^awb_[A-Za-z0-9_-]{43}$")
+SESSION_RE = re.compile(r"^aws_[A-Za-z0-9_-]{43}$")
+SESSION_DAY = 24 * 60 * 60
+SESSION_IDLE = 90 * SESSION_DAY
+SESSION_RENEW = 30 * SESSION_DAY
+SESSION_ABSOLUTE = 365 * SESSION_DAY
+SESSION_LIMIT = 32
 KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
@@ -53,6 +59,15 @@ class Auth:
                 CHECK(role IN ('admin','owner','agent','viewer')),
                 CHECK((role='admin' AND project IS NULL) OR (role<>'admin' AND project IS NOT NULL))
             );
+            CREATE TABLE IF NOT EXISTS browser_sessions (
+                digest TEXT PRIMARY KEY,
+                token_id TEXT NOT NULL REFERENCES auth_tokens(id) ON DELETE CASCADE,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                persistent INTEGER NOT NULL CHECK(persistent IN (0,1))
+            );
+            CREATE INDEX IF NOT EXISTS browser_sessions_token ON browser_sessions(token_id);
+            CREATE INDEX IF NOT EXISTS browser_sessions_expiry ON browser_sessions(expires_at);
             CREATE TABLE IF NOT EXISTS request_fences (
                 principal TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL,
                 created_at INTEGER NOT NULL, status INTEGER, response TEXT,
@@ -118,18 +133,137 @@ class Auth:
             raise AuthError(403, "invalid setup token")
         return self.init(name)
 
-    def authenticate(self, header: str | None) -> dict:
+    @staticmethod
+    def _bearer_digest(header: str | None) -> str:
         if not isinstance(header, str):
             raise AuthError(401, "Bearer token required")
         parts = header.split()
         if len(parts) != 2 or parts[0].lower() != "bearer" or not TOKEN_RE.fullmatch(parts[1]):
             raise AuthError(401, "invalid bearer token")
+        return hash_token(parts[1])
+
+    def authenticate(self, header: str | None) -> dict:
+        digest = self._bearer_digest(header)
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM auth_tokens WHERE digest=? AND revoked_at IS NULL",
-                               (hash_token(parts[1]),)).fetchone()
+                               (digest,)).fetchone()
             if row is None:
                 raise AuthError(401, "invalid or revoked bearer token")
             return self.public(row)
+
+    @staticmethod
+    def _session_digest(secret: str | None) -> str | None:
+        return hash_token(secret) if isinstance(secret, str) and SESSION_RE.fullmatch(secret) else None
+
+    @staticmethod
+    def _session_meta(created: int, expires: int, persistent: bool) -> dict:
+        return {"persistent": bool(persistent), "expires_at": expires,
+                "renew_after": expires - SESSION_RENEW
+                if persistent and expires < created + SESSION_ABSOLUTE else None}
+
+    @staticmethod
+    def _session_row(conn: sqlite3.Connection, digest: str, now: int):
+        # Resolve the current role and project from the parent credential on
+        # every request. Revocation/expiry is immediate, without a write on GET.
+        return conn.execute("""
+            SELECT t.*,s.created_at AS session_created_at,
+                   s.expires_at AS session_expires_at,s.persistent AS session_persistent
+            FROM browser_sessions s JOIN auth_tokens t ON t.id=s.token_id
+            WHERE s.digest=? AND t.revoked_at IS NULL AND s.expires_at>?
+                  AND s.created_at<=? AND s.expires_at<=s.created_at+?
+        """, (digest, now, now, SESSION_ABSOLUTE)).fetchone()
+
+    @staticmethod
+    def _session_result(row: sqlite3.Row) -> tuple[dict, dict]:
+        return Auth.public(row), Auth._session_meta(
+            row["session_created_at"], row["session_expires_at"], bool(row["session_persistent"])
+        )
+
+    def authenticate_session(self, secret: str | None) -> tuple[dict, dict]:
+        digest = self._session_digest(secret)
+        if digest is None:
+            raise AuthError(401, "Browser session required")
+        with self.connect() as conn:
+            row = self._session_row(conn, digest, int(time.time()))
+            if row is None:
+                raise AuthError(401, "browser session expired or revoked")
+            return self._session_result(row)
+
+    def issue_session(self, header: str | None, previous: str | None, remember: bool,
+                      expected_identity: str | None = None) -> tuple[str, dict, dict]:
+        if type(remember) is not bool:
+            raise AuthError(400, "remember must be a boolean")
+        token_digest = self._bearer_digest(header)
+        previous_digest = self._session_digest(previous)
+        now = int(time.time())
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            token = conn.execute("SELECT * FROM auth_tokens WHERE digest=? AND revoked_at IS NULL",
+                                 (token_digest,)).fetchone()
+            if token is None:
+                raise AuthError(401, "invalid or revoked bearer token")
+            # A change in one tab must not silently overwrite a different
+            # identity that another tab just installed in the shared cookie.
+            if expected_identity is not None:
+                old = self._session_row(conn, previous_digest, now) if previous_digest else None
+                if old is None or old["id"] != expected_identity:
+                    raise AuthError(409, "browser identity changed; refresh before switching")
+            # Only a successfully authenticated login can prune expired rows
+            # or revoke the previous browser session. Keep all other devices.
+            conn.execute("DELETE FROM browser_sessions WHERE expires_at<=?", (now,))
+            if previous_digest:
+                conn.execute("DELETE FROM browser_sessions WHERE digest=?", (previous_digest,))
+            count = conn.execute("SELECT count(*) FROM browser_sessions WHERE token_id=?",
+                                 (token["id"],)).fetchone()[0]
+            if count >= SESSION_LIMIT:
+                raise AuthError(409, "browser session limit reached; sign out on another browser")
+            secret = "aws_" + secrets.token_urlsafe(32)
+            expires = now + (SESSION_IDLE if remember else SESSION_DAY)
+            conn.execute("""INSERT INTO browser_sessions
+                (digest,token_id,created_at,expires_at,persistent) VALUES (?,?,?,?,?)""",
+                         (hash_token(secret), token["id"], now, expires, int(remember)))
+            conn.commit()
+            return secret, self.public(token), self._session_meta(now, expires, remember)
+
+    def renew_session(self, secret: str | None, expected_identity: str | None,
+                      remember: bool | None = None) -> tuple[dict, dict]:
+        if remember is not None and type(remember) is not bool:
+            raise AuthError(400, "remember must be a boolean")
+        digest = self._session_digest(secret)
+        if digest is None:
+            raise AuthError(401, "Browser session required")
+        now = int(time.time())
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = self._session_row(conn, digest, now)
+            if row is None:
+                raise AuthError(401, "browser session expired or revoked")
+            if expected_identity != row["id"]:
+                raise AuthError(409, "browser identity changed; refresh before changing the session")
+            created, expires = row["session_created_at"], row["session_expires_at"]
+            prior = bool(row["session_persistent"])
+            persistent = prior if remember is None else remember
+            if (remember is not None and persistent != prior) or (persistent and expires - now <= SESSION_RENEW):
+                expires = min(now + (SESSION_IDLE if persistent else SESSION_DAY), created + SESSION_ABSOLUTE)
+                conn.execute("UPDATE browser_sessions SET expires_at=?,persistent=? WHERE digest=?",
+                             (expires, int(persistent), digest))
+            conn.commit()
+            return self.public(row), self._session_meta(created, expires, persistent)
+
+    def logout_session(self, secret: str | None, expected_identity: str | None) -> None:
+        digest = self._session_digest(secret)
+        if digest is None:
+            return
+        now = int(time.time())
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = self._session_row(conn, digest, now)
+            if row is not None and expected_identity != row["id"]:
+                raise AuthError(409, "browser identity changed; refresh before signing out")
+            # Invalid/expired/revoked cookies are idempotently forgotten;
+            # a valid session can only be removed by its current browser.
+            conn.execute("DELETE FROM browser_sessions WHERE digest=?", (digest,))
+            conn.commit()
 
     @staticmethod
     def require_admin(principal: dict) -> None:
@@ -162,6 +296,7 @@ class Auth:
                 ).fetchone()[0] <= 1:
                     raise AuthError(409, "cannot revoke the final active administrator")
                 conn.execute("UPDATE auth_tokens SET revoked_at=? WHERE id=?", (utc_now(), token_id))
+            conn.execute("DELETE FROM browser_sessions WHERE token_id=?", (token_id,))
             conn.commit()
             return {"id": token_id, "revoked": True}
 

@@ -1,13 +1,15 @@
 """Continuity tests for managed one-click updates, using synthetic data only.
 
 The fixture uses the real HTTP board and SQLite backup to prove projects, task
-metadata, comments, checkpoints, review states, scoped tokens and replay fences
+metadata, comments, checkpoints, review states, scoped tokens, browser sessions
+and replay fences
 survive candidate startup/rollback. Never uses an existing installation or real
 release credentials.
 """
 from __future__ import annotations
 
 import hashlib
+import http.cookiejar
 import json
 import os
 import shutil
@@ -18,6 +20,8 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from contextlib import closing
 from pathlib import Path
 
@@ -31,6 +35,7 @@ CORE_TABLES = (
     "workboard_events",
     "workboard_workers",
     "auth_tokens",
+    "browser_sessions",
     "request_fences",
 )
 
@@ -88,6 +93,11 @@ class BoardFixture:
         self.tokens = {}
         self.ids = {}
         self.leases = {}
+        self.browser_jar = http.cookiejar.CookieJar()
+        self.browser_opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(self.browser_jar))
+        self.browser_identity = None
+        self.browser_meta = None
         self.replay_key = "continuity-create-replay-fixture"
         self.replay_body = {
             "title": "Replay-safe ready task",
@@ -106,6 +116,42 @@ class BoardFixture:
             return None
         response, _ = client.request(method, path, body, auth=auth, request_id=request_id)
         return response
+
+    def browser_request(self, method, path, body=None, candidate=None):
+        headers={"Accept":"application/json"}
+        data=None
+        if method=="POST":
+            headers.update({"Origin":self.url,"X-Workboard-Browser":"1","Content-Type":"application/json"})
+            if self.browser_identity:
+                headers["X-Workboard-Identity"]=self.browser_identity
+            data=json.dumps(body).encode()
+        if candidate:
+            headers["Authorization"]="Bearer "+candidate
+        req=urllib.request.Request(self.url+"/api/v1"+path, data=data, headers=headers, method=method)
+        try:
+            response=self.browser_opener.open(req,timeout=3)
+        except urllib.error.HTTPError as error:
+            response=error
+        with response:
+            return response.status,json.loads(response.read())
+
+    def seed_browser(self):
+        code,result=self.browser_request("POST","/session/login",{"remember":True},
+                                         candidate=self.tokens["alpha-viewer"])
+        self.case.assertEqual(code,200)
+        self.browser_identity=result["me"]["id"]
+        self.browser_meta=result["session"]
+        self.case.assertTrue(self.browser_meta["persistent"])
+        self.assert_browser()
+
+    def assert_browser(self):
+        code,me=self.browser_request("GET","/me")
+        self.case.assertEqual(code,200)
+        self.case.assertEqual(me["id"],self.browser_identity)
+        self.case.assertEqual(me["role"],"viewer")
+        self.case.assertEqual(me["project"],"alpha")
+        self.case.assertEqual(me["session"],self.browser_meta)
+        self.case.assertEqual(self.browser_request("GET",self.project_path("beta")+"/stats")[0],403)
 
     def project_path(self, project: str):
         return "/projects/" + project
@@ -147,6 +193,7 @@ class BoardFixture:
         self.issue("beta-agent", "agent", "beta")
         revoked = self.issue("revoked-viewer", "viewer", "beta")
         self.request(self.admin, "DELETE", "/tokens/" + revoked)
+        self.seed_browser()
 
         p = "alpha"
         active = self.add(p, "Active core task", priority="P0", feature="updater-fixture",
@@ -244,6 +291,10 @@ class BoardFixture:
 
     def assert_post_restart(self):
         self.assert_roles()
+        self.assert_browser()
+        self.case.assertEqual(self.browser_request("POST","/session/logout",{})[0],200)
+        self.case.assertEqual(self.browser_request("GET","/me")[0],401)
+        self.case.assertEqual(self.request(self.tokens["alpha-viewer"],"GET","/me")["role"],"viewer")
         for project in ("alpha", "beta"):
             worker, task_id = project + "-agent", self.ids[project + "_active"]
             lease = self.leases[project]
@@ -306,6 +357,7 @@ def make_bad_candidate(candidate: Path, actual_db: Path, marker: Path) -> None:
         file.write("        with _fixture_closing(_fixture_sqlite.connect(str(db))) as c:\n")
         file.write("            c.execute(\"UPDATE workboard_tasks SET description=? "
                    "WHERE project_id='alpha' AND id='T-1'\", ('intentional fixture mutation',))\n")
+        file.write("            c.execute(\"DELETE FROM browser_sessions\")\n")
         file.write("            c.commit()\n")
         file.write(f"        Path({str(marker)!r}).write_text('mutated fixture database', encoding='ascii')\n")
         file.write("        self.server_close()\n")
@@ -338,8 +390,8 @@ class ManagedUpdateContinuityTests(unittest.TestCase):
         from scripts.build_release import build
         from scripts.supervisor import Supervisor, UpdateError
 
-        old_version = "0.2.0"
-        new_version = "0.2.1"
+        old_version = "0.2.2"
+        new_version = "0.2.3"  # fictional newer candidate using current session schema
         with tempfile.TemporaryDirectory(prefix="workboard-update-continuity-") as tmp:
             root = Path(tmp)
             db = root / "data.sqlite3"

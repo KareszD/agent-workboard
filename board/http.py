@@ -2,19 +2,21 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import mimetypes
 import os
 import re
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import __version__
-from .auth import Auth, AuthError
+from .auth import Auth, AuthError, SESSION_RE, SESSION_IDLE
 from .domain import Board, BoardError
 from .maintenance import UpdateGate, PROTOCOL as UPDATE_PROTOCOL
 
@@ -25,6 +27,65 @@ CSP = (
     "font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; "
     "frame-ancestors 'none'; form-action 'self'"
 )
+
+
+SESSION_COOKIE = "awb_session"
+BROWSER_HEADER = "X-Workboard-Browser"
+IDENTITY_HEADER = "X-Workboard-Identity"
+TOKEN_ID = re.compile(r"tok_[a-f0-9]{24}\Z")
+
+
+def browser_authority(value: str, scheme: str) -> tuple[str, int, bool]:
+    """Strict canonical host/port, never a forwarded scheme or authority."""
+    if (not isinstance(value, str) or not value or len(value) > 512 or not value.isascii()
+            or any(c.isspace() or ord(c) < 33 or ord(c) == 127 for c in value)
+            or any(c in value for c in "/\\@?#%")):
+        raise ValueError("invalid authority")
+    u = urlsplit("//" + value)
+    name = u.hostname
+    port = u.port
+    if not name or u.username is not None or u.password is not None or u.path or u.query or u.fragment:
+        raise ValueError("invalid authority")
+    try:
+        addr = ipaddress.ip_address(name)
+        host = f"[{addr.compressed}]" if addr.version == 6 else addr.compressed
+        loopback = addr.is_loopback
+    except ValueError:
+        if (len(name) > 253 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                                      for part in name.split("."))):
+            raise ValueError("invalid hostname") from None
+        host, loopback = name, name == "localhost"
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError("invalid port")
+    if value.lower() != host + (f":{port}" if port is not None else ""):
+        raise ValueError("noncanonical authority")
+    return host, port if port is not None else 443 if scheme == "https" else 80, loopback
+
+
+def browser_origin_parts(value: str) -> tuple[str, tuple[str, int, bool]]:
+    if (not isinstance(value, str) or not value or len(value) > 600 or not value.isascii()
+            or any(c.isspace() or ord(c) < 33 or ord(c) == 127 for c in value)):
+        raise ValueError("invalid origin")
+    u = urlsplit(value)
+    if (u.scheme not in {"http", "https"} or not value.startswith(u.scheme + "://")
+            or not u.netloc or u.username is not None or u.password is not None
+            or u.path or u.query or u.fragment or value != u.scheme + "://" + u.netloc):
+        raise ValueError("invalid origin")
+    return u.scheme, browser_authority(u.netloc, u.scheme)
+
+
+def browser_cookie_header(secret: str | None, meta: dict | None, scheme: str) -> str:
+    if secret is not None and not SESSION_RE.fullmatch(secret):
+        raise ValueError("invalid browser session")
+    result = f"{SESSION_COOKIE}={secret or ''}; Path=/api/v1/; HttpOnly; SameSite=Strict"
+    if scheme == "https":
+        result += "; Secure"
+    if secret is None:
+        result += "; Max-Age=0"
+    elif meta and meta["persistent"]:
+        seconds = max(0, min(SESSION_IDLE, int(meta["expires_at"]) - int(time.time())))
+        result += f"; Max-Age={seconds}"
+    return result
 
 
 class WorkboardServer(ThreadingHTTPServer):
@@ -113,10 +174,12 @@ class Handler(BaseHTTPRequestHandler):
         if auth_challenge:
             self.send_header("WWW-Authenticate", 'Bearer realm="agent-workboard"')
 
-    def respond(self, status: int, data: dict):
+    def respond(self, status: int, data: dict, *, set_cookie: str | None = None):
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         self.send_response(status)
         self.headers_common("application/json; charset=utf-8", len(payload), auth_challenge=status == 401)
+        if set_cookie is not None:
+            self.send_header("Set-Cookie", set_cookie)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(payload)
@@ -162,21 +225,74 @@ class Handler(BaseHTTPRequestHandler):
         return obj
 
     def request_origin(self):
-        # No cookie auth or CORS. Browser writes must come from this same
-        # authority; scheme can be HTTPS when behind a TLS reverse proxy.
+        # No CORS. An Origin, when supplied, must match the request authority.
+        # Explicit bearer clients without Origin retain their original contract.
         origins = self.headers.get_all("Origin", [])
         hosts = self.headers.get_all("Host", [])
         if len(origins) > 1 or len(hosts) > 1:
             raise AuthError(400, "ambiguous origin or host")
         if origins:
             try:
-                origin = urlsplit(origins[0])
+                scheme, authority = browser_origin_parts(origins[0])
+                if not hosts or browser_authority(hosts[0], scheme) != authority:
+                    raise ValueError()
             except ValueError:
                 raise AuthError(403, "cross-origin browser requests are disabled") from None
-            if (not hosts or origin.scheme not in {"http", "https"} or origin.netloc.lower() != hosts[0].lower()
-                    or origin.username is not None or origin.password is not None or origin.path
-                    or origin.query or origin.fragment):
-                raise AuthError(403, "cross-origin browser requests are disabled")
+
+    def browser_origin(self) -> str:
+        # A cookie is an ambient browser credential. Require an exact Origin
+        # and a non-simple custom header on every browser-auth mutation or
+        # session endpoint, including login (which prevents login CSRF).
+        origins = self.headers.get_all("Origin", [])
+        hosts = self.headers.get_all("Host", [])
+        marker = self.headers.get_all(BROWSER_HEADER, [])
+        if len(origins) != 1 or len(hosts) != 1 or marker != ["1"]:
+            raise AuthError(403, "same-origin browser authorization required")
+        try:
+            scheme, authority = browser_origin_parts(origins[0])
+            if browser_authority(hosts[0], scheme) != authority:
+                raise ValueError()
+            configured = os.getenv("BOARD_BROWSER_ORIGIN")
+            if configured and browser_origin_parts(configured) != (scheme, authority):
+                raise ValueError()
+            # Plaintext browser mode is restricted to the exact externally
+            # loopback authority. A local Docker port or reverse proxy can
+            # reach the backend through a non-loopback peer; the actual
+            # browser cannot forge its Origin/Host to a remote HTTP origin.
+            # Do not infer the browser scheme from X-Forwarded-* headers.
+            if scheme == "http" and not authority[2]:
+                raise ValueError()
+        except ValueError:
+            raise AuthError(403, "browser sign-in requires HTTPS or an approved loopback origin") from None
+        return scheme
+
+    def authorization_header(self) -> str | None:
+        headers = self.headers.get_all("Authorization", [])
+        if len(headers) > 1:
+            raise AuthError(401, "ambiguous authorization")
+        return headers[0] if headers else None
+
+    def session_cookie(self) -> str | None:
+        headers = self.headers.get_all("Cookie", [])
+        if len(headers) > 1 or (headers and len(headers[0]) > 8192):
+            raise AuthError(400, "ambiguous browser cookie")
+        values = []
+        if headers:
+            for pair in headers[0].split(";"):
+                name, sep, value = pair.strip().partition("=")
+                if name.strip() == SESSION_COOKIE:
+                    if not sep or name != SESSION_COOKIE:
+                        raise AuthError(400, "invalid browser cookie")
+                    values.append(value)
+        if len(values) > 1:
+            raise AuthError(400, "ambiguous browser cookie")
+        return values[0] if values else None
+
+    def identity_header(self) -> str | None:
+        ids = self.headers.get_all(IDENTITY_HEADER, [])
+        if len(ids) > 1 or (ids and not TOKEN_ID.fullmatch(ids[0])):
+            raise AuthError(400, "invalid browser identity")
+        return ids[0] if ids else None
 
     def parse_target(self) -> tuple[list[str], dict[str, list[str]]]:
         if len(self.path) > 8192:
@@ -221,11 +337,52 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(payload)
 
-    def principal(self):
-        headers = self.headers.get_all("Authorization", [])
-        if len(headers) > 1:
-            raise AuthError(401, "ambiguous authorization")
-        return self.server.auth.authenticate(headers[0] if headers else None)
+    def principal(self) -> tuple[dict, dict | None]:
+        # Presence (even a malformed/empty bearer) wins over any cookie.
+        authorization = self.authorization_header()
+        if authorization is not None:
+            return self.server.auth.authenticate(authorization), None
+        principal, session = self.server.auth.authenticate_session(self.session_cookie())
+        identity = self.identity_header()
+        if self.command in {"POST", "PATCH", "DELETE"}:
+            self.browser_origin()
+            if identity != principal["id"]:
+                raise AuthError(409, "browser identity changed; refresh before modifying the board")
+        elif identity is not None and identity != principal["id"]:
+            raise AuthError(409, "browser identity changed; refresh the current session")
+        return principal, session
+
+    def browser_session(self, action: str, query: dict, body: dict):
+        if self.command != "POST":
+            raise AuthError(405, "method not allowed")
+        if query:
+            raise AuthError(400, "browser session endpoints do not accept query parameters")
+        scheme = self.browser_origin()
+        authorization = self.authorization_header()
+        secret = self.session_cookie()
+        identity = self.identity_header()
+        auth = self.server.auth
+        if action == "login":
+            if set(body) != {"remember"} or type(body["remember"]) is not bool:
+                raise AuthError(400, "remember must be a boolean")
+            new_secret, me, session = auth.issue_session(authorization, secret, body["remember"], identity)
+            return self.respond(200, {"me": me, "session": session},
+                                set_cookie=browser_cookie_header(new_secret, session, scheme))
+        if authorization is not None:
+            raise AuthError(400, "session management requires a browser cookie, not a bearer")
+        if action == "logout":
+            if body:
+                raise AuthError(400, "logout accepts an empty JSON object")
+            auth.logout_session(secret, identity)
+            return self.respond(200, {"ok": True},
+                                set_cookie=browser_cookie_header(None, None, scheme))
+        if action == "renew":
+            if set(body) not in (set(), {"remember"}) or ("remember" in body and type(body["remember"]) is not bool):
+                raise AuthError(400, "renew accepts an optional boolean remember")
+            me, session = auth.renew_session(secret, identity, body.get("remember"))
+            return self.respond(200, {"me": me, "session": session},
+                                set_cookie=browser_cookie_header(secret, session, scheme))
+        raise AuthError(404, "route not found")
 
     def authorized(self, method: str, parts: list[str], query: dict, body: dict, principal: dict) -> tuple[int, dict]:
         auth, board = self.server.auth, self.server.board
@@ -315,10 +472,15 @@ class Handler(BaseHTTPRequestHandler):
         # user traffic while the supervisor is verifying it. No data leaks.
         if gate.is_frozen():
             gate.assert_admission(method, parts)
-        principal = self.principal()
+        if len(parts) == 2 and parts[0] == "session" and parts[1] in {"login", "logout", "renew"}:
+            gate.assert_admission(method, parts)
+            return self.browser_session(parts[1], query, body)
+        principal, browser_session = self.principal()
         gate.assert_admission(method, parts)
         if method == "HEAD":
             raise AuthError(405, "method not allowed")
+        if parts == ["me"] and method == "GET" and browser_session is not None:
+            return self.respond(200, {**principal, "session": browser_session})
         # Avoid allocating durable replay slots for unauthorised scopes.
         if parts[:1] == ["projects"] and len(parts) >= 2:
             if principal["role"] != "admin" and principal["project"] != parts[1]:

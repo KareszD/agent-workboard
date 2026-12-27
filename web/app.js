@@ -25,8 +25,12 @@ const readStore=(key)=>{try{return sessionStorage.getItem(key)||''}catch{return 
 const writeStore=(key,value)=>{try{value?sessionStorage.setItem(key,value):sessionStorage.removeItem(key)}catch{}};
 const getPref=(key)=>{try{return localStorage.getItem(key)||''}catch{return ''}};
 const setPref=(key,val)=>{try{localStorage.setItem(key,val)}catch{}};
-const views={board:'Work queue',review:'Review inbox',agents:'Agents',activity:'Activity',setup:'Agent setup'};
-const state={token:readStore('workboard.token'),me:null,health:{},projects:[],project:'',tasks:[],stats:{},workers:[],events:[],tokens:[],version:{},view:'board',mode:getPref('workboard.mode')||((window.matchMedia&&window.matchMedia('(max-width:760px)').matches)?'list':'board'),query:'',priority:'',status:'',error:'',loading:true,selected:'',last:'',busy:false,update:{managed:false,can_install:false,state:'idle'},updateOffline:false,updateVerified:false,rollbackVerified:false,maintenancePending:false,updatePollExpired:false,updateNoticeDismissed:false,updateUnknownSince:0,updateRequestedVersion:'',updateSubmitting:false};
+// Migrate the old tab-only opt-in once, and remove the raw credential from
+// storage before any network request. New sessions never store API tokens.
+let legacyTabToken=readStore('workboard.token');
+writeStore('workboard.token','');
+const views={board:'Work queue',review:'Review inbox',agents:'Agents',activity:'Activity',setup:'Agent setup',settings:'Settings'};
+const state={me:null,session:null,health:{},projects:[],project:'',tasks:[],stats:{},workers:[],events:[],tokens:[],version:{},view:'board',mode:getPref('workboard.mode')||((window.matchMedia&&window.matchMedia('(max-width:760px)').matches)?'list':'board'),query:'',priority:'',status:'',error:'',loading:true,selected:'',last:'',busy:false,update:{managed:false,can_install:false,state:'idle'},updateOffline:false,updateVerified:false,rollbackVerified:false,maintenancePending:false,updatePollExpired:false,updateNoticeDismissed:false,updateUnknownSince:0,updateRequestedVersion:'',updateSubmitting:false};
 const copyValues=new Map();
 let toastTimer;
 let loadEpoch=0;
@@ -34,14 +38,20 @@ let sessionEpoch=0;
 let drawerEpoch=0;
 let modalEpoch=0;
 let mintBusy=false,mintAttempt=0;
-function currentScope(){return {project:state.project,token:state.token,epoch:sessionEpoch}}
-function sameScope(scope){return scope.project===state.project&&scope.token===state.token&&scope.epoch===sessionEpoch}
+let authBusy=false,renewBusy=false,sessionSignal=null;
+function currentScope(){return {project:state.project,identity:state.me?.id||'',epoch:sessionEpoch}}
+function sameScope(scope){return scope.project===state.project&&scope.identity===(state.me?.id||'')&&scope.epoch===sessionEpoch}
+function sessionChanged(){try{sessionSignal?.postMessage('changed')}catch{}}
+function sessionMutationBlocked(){return authBusy||renewBusy||updateLocked()||mintBusy}
+function sessionMeta(me){return obj(me?.session)}
+function hasBrowserSession(me){return typeof me?.id==='string'&&typeof me.session?.persistent==='boolean'&&Number.isFinite(me.session?.expires_at)}
+function installPrincipal(me){state.me=me;state.session=sessionMeta(me)}
 function notify(message,error=false){const t=$('#toast');t.textContent=message;t.className='toast show'+(error?' error':'');clearTimeout(toastTimer);toastTimer=setTimeout(()=>{t.className='toast'},4500)}
 function projectPath(path=''){return '/projects/'+encodeURIComponent(state.project)+path}
 function taskPath(id,path=''){return projectPath('/tasks/'+encodeURIComponent(id)+path)}
 function canManage(){return ['admin','owner'].includes(state.me?.role)}
 function isAdmin(){return state.me?.role==='admin'}
-function canInvite(){return isAdmin()&&!!currentProject()&&!updateLocked()}
+function canInvite(){return isAdmin()&&!!currentProject()&&!updateLocked()&&!authBusy&&!renewBusy}
 function taskById(id){return state.tasks.find(t=>t.id===id)}
 function currentProject(){return state.projects.find(p=>p.id===state.project)}
 function splitCsv(s){return String(s||'').split(/[\n,]+/).map(x=>x.trim()).filter(Boolean)}
@@ -58,17 +68,19 @@ function avatar(name){return '<span class="avatar" aria-hidden="true">'+h(String
 function workerLabel(name){return name?'<span class="worker-label">'+avatar(name)+h(name)+'</span>':'<span class="muted">Unassigned</span>'}
 function safeExternal(v){try{const u=new URL(String(v));return u.protocol==='https:'&&['github.com','www.github.com'].includes(u.hostname.toLowerCase())?u.href:''}catch{return ''}}
 function actionKey(){if(typeof crypto.randomUUID==='function')return crypto.randomUUID();return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')}
-async function api(path,method='GET',body,token=state.token){
+async function api(path,method='GET',body,token=''){
   const headers={'Accept':'application/json'};
   if(token)headers.Authorization='Bearer '+token;
+  if(state.me?.id&&!['/health','/me','/setup'].includes(path))headers['X-Workboard-Identity']=state.me.id;
   if(body!==undefined)headers['Content-Type']='application/json';
-  if(method!=='GET'&&method!=='HEAD')headers['Idempotency-Key']=actionKey();
-  const init={method,headers,cache:'no-store',credentials:'omit',redirect:'error'};
+  if(method!=='GET'&&method!=='HEAD'){headers['Idempotency-Key']=actionKey();headers['X-Workboard-Browser']='1'}
+  const init={method,headers,cache:'no-store',credentials:path==='/health'?'omit':'same-origin',redirect:'error'};
   if(body!==undefined)init.body=JSON.stringify(body);
   if(typeof AbortSignal.timeout==='function')init.signal=AbortSignal.timeout(16000);
   let response;try{response=await fetch(API+path,init)}catch(e){if(method!=='GET'&&method!=='HEAD')throw new Error('The request outcome is unknown. Refresh current board or token state before retrying.');throw e}
   let data;
   try{data=await response.json()}catch{data={}}
+  if(!response.ok&&response.status===409&&path!=='/session/login'&&path!=='/session/logout'&&state.me&&typeof data.error==='string'&&/browser identity|session identity/i.test(data.error)){resyncBrowserIdentity()}
   if(!response.ok){const e=new Error(typeof data.error==='string'?data.error:(data.message||data.detail||('Request failed ('+response.status+')')));e.status=response.status;throw e}
   return data;
 }
@@ -88,17 +100,18 @@ function renderNav(){
   document.querySelectorAll('[data-view]').forEach(v=>{if(v.dataset.view===state.view)v.setAttribute('aria-current','page');else v.removeAttribute('aria-current')});
   const project=currentProject(),select=$('#project-select');
   select.innerHTML=state.projects.length?state.projects.map(p=>'<option value="'+h(p.id)+'"'+(p.id===state.project?' selected':'')+'>'+h(p.name||p.id)+'</option>').join(''):'<option value="">No project</option>';
-  select.disabled=!state.projects.length||updateLocked();
+  select.disabled=!state.projects.length||updateLocked()||authBusy||renewBusy;
   $('.project-icon').textContent=String(project?.name||'W').slice(0,1).toUpperCase();
   $('#workspace-name').textContent=project?.name||'Workspace';
   $('#breadcrumb-view').textContent=views[state.view];
   $('#nav-count').textContent=state.tasks.filter(t=>lane(t)==='ready').length||'';
   $('#review-count').textContent=state.tasks.filter(t=>lane(t)==='review').length||'';
-  $('#new-project').hidden=!isAdmin();$('#new-project').disabled=updateLocked();
-  $('#create-task').disabled=!(canManage()&&state.project&&!updateLocked());
+  $('#new-project').hidden=!isAdmin();$('#new-project').disabled=updateLocked()||authBusy||renewBusy;
+  $('#create-task').disabled=!(canManage()&&state.project&&!updateLocked()&&!authBusy&&!renewBusy);
   $('#invite-member').hidden=!isAdmin()||!currentProject();$('#invite-member').disabled=!canInvite()||mintBusy;
   $('#setup-nav-label').textContent=isAdmin()?'Members & setup':'Agent setup';
-  $('#signout').hidden=!state.me;
+  $('#signout').hidden=!state.me;$('#signout').disabled=sessionMutationBlocked();
+  $('#settings-nav').hidden=!state.me;
   $('#last-update').textContent=state.last?'Updated '+ago(state.last):'Not synced';
   const installed=state.version.installed_version||state.version.version||state.health.version||'';$('.footer-tag').textContent=installed?String(installed):'SELF-HOSTED';$('.footer-tag').title='Installed Workboard version';
 }
@@ -144,7 +157,7 @@ function updateProgress(){
   const tone=phase==='failed'||phase==='rolled_back'?'failed':phase==='completed'&&verified?'success':'working';
   const from=status.installed_version||state.version.installed_version||state.health.version||'Unknown',target=status.target_version||state.updateRequestedVersion||'Unknown';
   let message=status.message||'The server has not reported another status yet.';
-  if(state.updateOffline)message='The server is temporarily unavailable. This may happen during a restart. Workboard is keeping your session in memory and will check again; installation is not yet verified.';
+  if(state.updateOffline)message='The server is temporarily unavailable. This may happen during a restart. Workboard will keep your browser session and check again; installation is not yet verified.';
   if(phase==='completed'&&verified)message='The updated server is healthy, its installed version matches the requested version, and your authenticated connection is restored. Reload when convenient to use any updated browser assets.';
   if(phase==='completed'&&!verified&&!state.updateOffline)message='The supervisor reports completion; waiting to verify the healthy server and exact requested version.';
   if(phase==='rolled_back'&&rolled)message='The supervisor reported a rollback and the previous server is healthy again. Review the failure details before trying another update.';
@@ -167,19 +180,19 @@ function renderUpdateUI(){
   const slot=$('#update-slot');if(slot)slot.innerHTML=versionStatus();
   const panel=$('#version-panel');if(panel)panel.outerHTML=versionPanel();
 }
-function loseUpdateAuthentication(){sessionEpoch++;loadEpoch++;state.busy=false;state.loading=false;state.token='';writeStore('workboard.token','');clearSensitiveState();state.error='';setConnected(true);render();loginModal()}
+function loseUpdateAuthentication(){sessionEpoch++;loadEpoch++;state.busy=false;state.loading=false;legacyTabToken='';clearSensitiveState();state.error='';setConnected(true);render();loginModal()}
 function resetUpdatePolling(){
   clearTimeout(updateTimer);updateTimer=null;updateGeneration++;updateInFlight=false;updateDeadline=0;
 }
 function scheduleUpdatePoll(reset=false){
-  if(!state.me||!state.token)return;
+  if(!state.me)return;
   if(reset||!updateDeadline){updateDeadline=Date.now()+10*60*1000;state.updatePollExpired=false}
   clearTimeout(updateTimer);updateTimer=null;
   if(Date.now()>=updateDeadline){state.updatePollExpired=true;renderUpdateUI();return}
   updateTimer=setTimeout(()=>void pollUpdate(),2000);
 }
 async function pollUpdate({manual=false}={}){
-  if(!state.me||!state.token||updateInFlight)return;
+  if(!state.me||updateInFlight||authBusy)return;
   if(manual){updateDeadline=Date.now()+10*60*1000;state.updatePollExpired=false}
   clearTimeout(updateTimer);updateTimer=null;
   const generation=updateGeneration,scope=currentScope();
@@ -246,8 +259,8 @@ function render(){
   if(state.loading){view.innerHTML=heading('Operations',views[state.view],'Connecting to your workspace…')+'<div class="stats-grid skeleton-grid" aria-hidden="true">'+('<div class="skeleton"></div>'.repeat(5))+'</div><div class="panel loading-panel" role="status">Loading…</div>';return}
   if(state.error){view.innerHTML=heading('Operations',views[state.view],'Your workspace could not be loaded.')+empty('Unable to connect',state.error,button('Retry','data-action="retry"','button primary'),true);return}
   if(!state.me){view.innerHTML=heading('Operations','Welcome to Workboard','Sign in to manage your agent workspace.')+empty('Connect your workspace','Enter your admin or project token, or initialize a new self-hosted board.',button('Connect','data-action="login"','button primary'));return}
-  if(!state.project&&state.view!=='setup'){view.innerHTML='<div id="update-slot">'+versionStatus()+'</div>'+heading('Workspace','Create your first project','Projects keep agents, tasks and work history isolated.')+empty('No projects loaded',updateLocked()?'Project changes and data refresh are paused until the update completes.':canManage()?'Create a project to start coordinating your agents.':'Ask an administrator to grant access to a project.',isAdmin()&&!updateLocked()?button('Create project','data-action="new-project"','button primary'):'');return}
-  const map={board:renderBoard,review:renderReview,agents:renderAgents,activity:renderActivity,setup:renderSetup};
+  if(!state.project&&!['setup','settings'].includes(state.view)){view.innerHTML='<div id="update-slot">'+versionStatus()+'</div>'+heading('Workspace','Create your first project','Projects keep agents, tasks and work history isolated.')+empty('No projects loaded',updateLocked()?'Project changes and data refresh are paused until the update completes.':canManage()?'Create a project to start coordinating your agents.':'Ask an administrator to grant access to a project.',isAdmin()&&!updateLocked()?button('Create project','data-action="new-project"','button primary'):'');return}
+  const map={board:renderBoard,review:renderReview,agents:renderAgents,activity:renderActivity,setup:renderSetup,settings:renderSettings};
   view.innerHTML='<div id="update-slot">'+versionStatus()+'</div>'+map[state.view]();
 }
 function renderStats(){
@@ -329,9 +342,17 @@ function renderSetup(){
     versionPanel()+
     '</div>';
 }
+function renderSettings(){
+  const session=obj(state.session),persistent=session.persistent===true,disabled=sessionMutationBlocked()?' disabled':'';
+  const expiry=Number.isFinite(session.expires_at)?formatDate(session.expires_at):'Unavailable';
+  const mode=persistent?'Remembered on this browser':'Browser session (up to 24 hours)';
+  const role=String(state.me?.role||'');
+  return heading('Your account','Settings','Manage how this browser signs in to Workboard.')+
+    '<div class="settings-grid"><article class="panel panel-padded account-panel"><div class="panel-heading"><h2>Browser session</h2>'+badge('Connected','ready')+'</div><div class="account-identity">'+avatar(state.me?.name||'User')+'<div><strong>'+h(state.me?.name||'Authenticated user')+'</strong><p>'+h(role)+' · '+h(state.me?.project||'All projects')+'</p></div></div><dl class="detail-grid"><div><dt>Sign-in preference</dt><dd>'+h(mode)+'</dd></div><div><dt>Session expires</dt><dd>'+h(expiry)+'</dd></div></dl><p class="description">'+(persistent?'Your browser remembers this secure session for up to 90 days of inactivity, with renewal while you use Workboard. You do not need to re-enter your access token every visit.':'Choose to remember this device if you want to stay signed in after closing your browser.')+'</p><div class="settings-actions">'+button('Change access token','data-action="change-token"'+disabled,'button primary')+button(persistent?'Do not remember this device':'Remember this device','data-action="remember-session" data-remember="'+(!persistent)+'"'+disabled)+'</div><hr class="divider"><h3 class="section-title">Sign out from this browser</h3><p class="description">Ends this browser session without revoking your access token or other agents’ credentials.</p>'+button('Sign out','data-action="signout"'+disabled,'button danger')+(updateLocked()?'<p class="notice">Account changes are paused until the managed update finishes.</p>':'')+'</article><article class="panel panel-padded account-panel"><div class="panel-heading"><h2>Access and privacy</h2></div><p class="description">An access token determines your role and project permissions. Your browser uses a separate secure session cookie, not a stored copy of your token.</p><p class="description">If you have a different token, use Change access token to verify it and replace this browser session. An invalid token will not replace your current sign-in.</p><p class="notice">Never share credentials in URLs, public messages, project prompts or logs. Sign out on shared devices.</p></article></div>';
+}
 function clearReveal(){copyValues.delete('reveal-token');copyValues.delete('invite-instructions');copyValues.delete('invite-signin')}
 function setModal(body){const el=$('#modal');clearReveal();modalEpoch++;$('#modal-body').innerHTML=body;if(!el.open)el.showModal()}
-function closeModal(){if(mintBusy)return;modalEpoch++;clearReveal();$('#modal-body').innerHTML='';if($('#modal').open)$('#modal').close()}
+function closeModal(){if(mintBusy||authBusy)return;modalEpoch++;clearReveal();$('#modal-body').innerHTML='';if($('#modal').open)$('#modal').close()}
 function modalHeader(title,closable=true){return '<header class="modal-head"><h2 id="modal-heading">'+h(title)+'</h2>'+(closable?button(icon('close'),'data-action="close-modal" aria-label="Close dialog"','icon-btn'):'')+'</header>'}
 function field(name,label,value='',opts={}){const type=opts.type||'text',required=opts.required?' required':'',placeholder=opts.placeholder?' placeholder="'+h(opts.placeholder)+'"':'',max=opts.max?' maxlength="'+opts.max+'"':'',autocomplete=opts.autocomplete?' autocomplete="'+h(opts.autocomplete)+'"':'';
   return '<div class="field"><label for="field-'+h(name)+'">'+h(label)+'</label>'+(opts.options?'<select id="field-'+h(name)+'" name="'+h(name)+'"'+required+'>'+opts.options.map(([v,l])=>'<option value="'+h(v)+'"'+(v===value?' selected':'')+'>'+h(l)+'</option>').join('')+'</select>':type==='textarea'?'<textarea id="field-'+h(name)+'" name="'+h(name)+'"'+required+placeholder+max+'>'+h(value)+'</textarea>':'<input id="field-'+h(name)+'" name="'+h(name)+'" type="'+type+'" value="'+h(value)+'"'+required+placeholder+max+autocomplete+'>')+(opts.help?'<p class="help">'+h(opts.help)+'</p>':'')+'</div>';
@@ -341,10 +362,91 @@ function formButtons(label,cancel=true){return '<div class="form-actions">'+(can
 function loginModal(){
   const setup=state.health.setup_required===true,allowed=state.health.setup_allowed===true;
   const initial=setup?(allowed?'<p class="description">Initialize the first administrator using the bootstrap secret configured on your server.</p><form data-form="bootstrap">'+field('name','Administrator name','Admin',{required:true,max:120})+field('setup_token','Setup secret','',{type:'password',required:true,autocomplete:'off'})+dialogError()+formButtons('Create administrator',false)+'</form>':'<div class="notice">First-time setup: run <code>python -m board init</code> on your server to create an administrator token. Browser setup is not enabled. Then sign in below.</div>'):'';
-  setModal(modalHeader(setup?'Set up Workboard':'Connect to Workboard',false)+'<div class="modal-content">'+initial+(setup&&allowed?'<hr class="divider"><p class="description">Already have an administrator token? Sign in.</p>':'<p class="description">Use a private access token created by the server administrator. Credentials stay in page memory unless you explicitly keep them for this browser tab.</p>')+'<form data-form="login">'+field('token','Access token','',{type:'password',required:true,autocomplete:'off'})+'<label class="checkbox"><input name="remember" value="yes" type="checkbox">Remember for this tab until it is closed</label>'+dialogError()+formButtons('Sign in',false)+'</form></div>');
+  setModal(modalHeader(setup?'Set up Workboard':'Connect to Workboard',false)+'<div class="modal-content">'+initial+(setup&&allowed?'<hr class="divider"><p class="description">Already have an administrator token? Sign in.</p>':'<p class="description">Enter your access token once to connect this browser. You can change it or sign out anytime in Settings.</p>')+(state.health.maintenance===true?'<p class="notice">The board is updating. If sign-in is unavailable, try again after the update completes.</p>':'')+sessionLoginForm('login','Sign in',false,true)+'</div>');
   $('#modal').addEventListener('cancel',preventUnauthClose,{once:true});
 }
 function preventUnauthClose(e){if(!state.me){e.preventDefault();$('#modal').addEventListener('cancel',preventUnauthClose,{once:true})}}
+function sessionLoginForm(type,label,cancel,remember){
+  return '<form data-form="'+type+'" autocomplete="off">'+field('token','Access token','',{type:'password',required:true,max:128,autocomplete:'off'})+'<label class="checkbox remember-browser"><input name="remember" value="yes" type="checkbox"'+(remember?' checked':'')+'><span><strong>Remember this device</strong><small>Stay signed in for up to 90 days of inactivity. Leave unchecked on a shared browser.</small></span></label>'+dialogError()+formButtons(label,cancel)+'</form>';
+}
+function changeTokenModal(){
+  if(!state.me||sessionMutationBlocked())return;
+  setModal(modalHeader('Change access token')+'<div class="modal-content"><p class="description">Enter a different access token. Your current browser session stays active until the new credential is verified.</p>'+sessionLoginForm('change-token','Verify and switch',true,state.session?.persistent===true)+'</div>');
+}
+async function cookiePrincipal(){
+  const me=await api('/me');
+  if(!hasBrowserSession(me))throw Error('This server did not confirm a browser session. Reload the page or check the session cookie configuration.');
+  return me;
+}
+async function loginWithToken(token,remember){
+  const res=await api('/session/login','POST',{remember},token);
+  const me=await cookiePrincipal();
+  if(!res?.me?.id||res.me.id!==me.id)throw Error('This browser did not confirm the requested account. Review the current sign-in before trying again.');
+  return me;
+}
+function resyncBrowserIdentity(){
+  if(authBusy)return;
+  // A stale tab must immediately hide the prior account's data, even if an
+  // update was previously being monitored, then verify the current cookie.
+  sessionEpoch++;loadEpoch++;state.busy=false;clearSensitiveState();state.error='';state.loading=true;render();
+  void refresh({initial:true,force:true});
+}
+function replacePrincipal(me){
+  sessionEpoch++;loadEpoch++;state.busy=false;state.loading=false;clearSensitiveState();state.error='';
+  if(me)installPrincipal(me);
+  render();
+}
+async function enteredToken(token,remember,changing){
+  if(authBusy||renewBusy)throw Error('Another account request is in progress.');
+  const previous=state.me?.id||'',epoch=++sessionEpoch;
+  loadEpoch++;state.busy=false;authBusy=true;renderNav();
+  let me=null,problem=null;
+  try{
+    try{me=await loginWithToken(token,remember)}
+    catch(e){problem=e}
+    finally{token=''}
+    if(epoch!==sessionEpoch)return;
+    if(me){authBusy=false;replacePrincipal(me);sessionChanged();await refresh({initial:true});notify(changing?'Access token changed':'Connected');return}
+    // An uncertain response must not erase the existing session or claim a
+    // switch succeeded. Probe the cookie once, without resending the token.
+    try{
+      const actual=await cookiePrincipal();
+      if(epoch!==sessionEpoch)return;
+      if(actual.id!==previous||!state.me){
+        authBusy=false;replacePrincipal(actual);sessionChanged();await refresh({initial:true});
+        notify('Browser sign-in changed. Check the current identity in Settings.',true);return;
+      }
+      installPrincipal(actual);
+    }catch(e){
+      if(epoch!==sessionEpoch)return;
+      if(state.me&&e.status===401){authBusy=false;replacePrincipal(null);sessionChanged();loginModal();notify('Your previous session ended. Sign in again.',true);return}
+    }
+    if(problem?.status===401||problem?.status===403)throw Error(changing?'That access token or sign-in was not accepted. Your previous sign-in has not been replaced by this request.':'Access token or sign-in was not accepted. Check the token and try again.');
+    if(problem?.status===503)throw Error('Sign-in is unavailable during maintenance. Try again when the update finishes.');
+    throw Error('Could not confirm the browser sign-in. Check the connection or cookie configuration before trying again.');
+  }finally{authBusy=false;renderNav()}
+}
+
+async function renewBrowserSession(remember){
+  if(!state.me||renewBusy||authBusy||updateLocked())return;
+  const scope=currentScope();renewBusy=true;renderNav();
+  try{
+    await api('/session/renew','POST',typeof remember==='boolean'?{remember}:{});
+    const me=await cookiePrincipal();
+    if(!sameScope(scope))return;
+    if(me.id!==state.me.id){replacePrincipal(me);sessionChanged();await refresh({initial:true});return}
+    installPrincipal(me);
+    if(typeof remember==='boolean'){notify(remember?'This browser will remember your sign-in':'This browser is no longer set to remember your sign-in')}
+  }catch(e){
+    if(!sameScope(scope))return;
+    if(e.status===401){void refresh({initial:true,force:true});return}
+    if(typeof remember==='boolean')notify('Could not verify the sign-in preference. Refresh and try again.',true);
+  }finally{renewBusy=false;render()}
+}
+function maybeRenewSession(){
+  const due=state.session?.renew_after;
+  if(state.session?.persistent===true&&Number.isFinite(due)&&due<=Math.floor(Date.now()/1000)&&!sessionMutationBlocked())void renewBrowserSession();
+}
 function projectModal(){setModal(modalHeader('Create project')+'<div class="modal-content"><form data-form="project">'+field('name','Project name','',{required:true,max:120,placeholder:'e.g. Website redesign'})+field('description','Description','',{type:'textarea',max:2000})+dialogError()+formButtons('Create project')+'</form></div>')}
 function taskModal(task={}){
   const edit=Boolean(task.id);
@@ -377,7 +479,7 @@ function inviteInstructions(role,project){
   if(role==='viewer')return signInInstructions(role,project);
   return 'As a worker, obtain boardctl.py from the official Agent Workboard source for this installation. Set BOARD_URL='+SERVICE.base+' and BOARD_PROJECT='+project+' in your process environment. Set BOARD_TOKEN privately using your own token (do not put it in commands, prompts, links or source files). Run python boardctl.py doctor, then python boardctl.py next --limit 8. Only claim eligible work when authorized; use claim-next/claim, preserve the lease receipt, heartbeat, checkpoint and submit actual evidence for human review. Release if blocked.';
 }
-function revealToken(token,title='Your private token',invitation=null){
+function revealToken(token,title='Your private token',invitation=null,setupSignIn=false){
   let extra='';
   if(invitation){
     const instructions=inviteInstructions(invitation.role,invitation.project);
@@ -385,7 +487,7 @@ function revealToken(token,title='Your private token',invitation=null){
     extra='<dl class="detail-grid invite-details"><div><dt>Member</dt><dd>'+h(invitation.name)+'</dd></div><div><dt>Access</dt><dd>'+h(invitation.role==='viewer'?'Viewer (read-only)':'Agent / worker')+'</dd></div><div><dt>Project</dt><dd>'+h(invitation.project)+'</dd></div></dl>'+
       '<h3 class="section-title">Send the instructions separately</h3><div class="invite-instructions">'+signIn+'<p>'+h(instructions)+'</p>'+(invitation.role==='viewer'?button('Copy sign-in instructions','data-copy="invite-instructions"'):button('Copy agent setup instructions','data-copy="invite-instructions"')+' '+button('Copy sign-in instructions','data-copy="invite-signin"'))+'</div>';
   }
-  setModal(modalHeader(title,false)+'<div class="modal-content"><p class="notice">Save this token privately now. It cannot be retrieved again. Do not commit it or put it in agent prompts. '+(invitation?'Send it to this member separately from the instructions.':'')+'</p><div class="code-wrap invite-secret"><pre>'+h(token)+'</pre>'+button('Copy token','data-copy="reveal-token"','button copy')+'</div>'+extra+'<div class="form-actions">'+button('I saved the token','data-action="close-modal"','button primary')+'</div></div>');
+  setModal(modalHeader(title,false)+'<div class="modal-content">'+(setupSignIn?'<p class="notice">Your administrator was created, but the browser session was not confirmed. Save this token, then sign in with it.</p>':'')+'<p class="notice">Save this token privately now. It cannot be retrieved again. Do not commit it or put it in agent prompts. '+(invitation?'Send it to this member separately from the instructions.':'')+'</p><div class="code-wrap invite-secret"><pre>'+h(token)+'</pre>'+button('Copy token','data-copy="reveal-token"','button copy')+'</div>'+extra+'<div class="form-actions">'+button('I saved the token',setupSignIn?'data-action="bootstrap-signin"':'data-action="close-modal"','button primary')+'</div></div>');
   tokenValue('reveal-token',token);
   if(invitation){tokenValue('invite-instructions',inviteInstructions(invitation.role,invitation.project));if(invitation.role==='agent')tokenValue('invite-signin',signInInstructions(invitation.role,invitation.project))}
 }
@@ -446,17 +548,32 @@ async function refreshSupplement(){
   }catch(e){if(sameScope(scope)&&state.view===view){notify('Could not refresh '+views[view]+': '+e.message,true);const node=$('#view');const warning=document.createElement('p');warning.className='notice';warning.textContent='Some '+views[view].toLowerCase()+' data could not be loaded. '+e.message;node.prepend(warning)}}
 }
 async function refresh({initial=false,force=false}={}){
-  if(updateLocked()&&state.me&&state.token){void pollUpdate({manual:true});return}
-  if(state.busy&&!initial&&!force)return;
+  if(authBusy)return;
+  if(updateLocked()&&state.me){void pollUpdate({manual:true});return}
+  if((state.busy||renewBusy)&&!initial&&!force)return;
   const epoch=++loadEpoch;state.busy=true;
   const old=state.project;
   if(initial){state.loading=true;state.error='';render()}
   try{
     const health=await api('/health','GET',undefined,'');
     if(epoch!==loadEpoch)return;state.health=health;
-    if(!state.token){clearSensitiveState();state.loading=false;state.error='';setConnected(true);render();loginModal();return}
-    const me=await api('/me');
-    if(epoch!==loadEpoch)return;state.me=me;
+    let me;
+    try{me=await cookiePrincipal();legacyTabToken=''}
+    catch(e){
+      if(epoch!==loadEpoch)return;
+      if(e.status!==401&&e.status!==403)throw e;
+      if(legacyTabToken){
+        const legacy=legacyTabToken;legacyTabToken='';
+        try{me=await loginWithToken(legacy,false)}catch{/* One attempt only; ask for a fresh login below. */}
+        if(epoch!==loadEpoch)return;
+      }
+      if(!me){loseUpdateAuthentication();return}
+    }
+    if(epoch!==loadEpoch)return;
+    // A cookie is shared across tabs. Never display old account data beside
+    // a newly observed identity, even when another tab switched accounts.
+    if(state.me?.id&&state.me.id!==me.id){sessionEpoch++;clearSensitiveState();state.loading=true;render()}
+    installPrincipal(me);
     try{const version=await api('/version');if(epoch!==loadEpoch)return;state.version=version}catch{/* older server may not expose version */}
     try{
       const status=await api('/update/status');if(epoch!==loadEpoch)return;acceptUpdateStatus(status,health);
@@ -478,6 +595,7 @@ async function refresh({initial=false,force=false}={}){
     if(old!==state.project){state.events=[];state.workers=[]}
     state.loading=false;state.error='';state.last=new Date().toISOString();setConnected(true);render();
     await refreshSupplement();
+    if(epoch===loadEpoch)maybeRenewSession();
     if(initial&&isAdmin()&&state.version.check_status!=='disabled'&&getPref('workboard.autoUpdate')!=='no'&&!updateLocked()){
       const last=Number(getPref('workboard.lastUpdateCheck')||0);
       if(Date.now()-last>=24*60*60*1000){setPref('workboard.lastUpdateCheck',String(Date.now()));void checkUpdate(false)}
@@ -487,7 +605,7 @@ async function refresh({initial=false,force=false}={}){
     state.loading=false;
     if(e.status===401||e.status===403){loseUpdateAuthentication();return}
     if(updateLocked()&&(e.status===503||!e.status)){state.updateOffline=true;state.error='';setConnected(false);render();scheduleUpdatePoll();return}
-    if(e.status===503&&state.token&&state.me){
+    if(e.status===503&&state.me){
       try{const health=await api('/health','GET',undefined,'');const status=await api('/update/status');if(epoch!==loadEpoch)return;acceptUpdateStatus(status,health);if(updateLocked()){state.error='';render();scheduleUpdatePoll(true);return}}catch{/* generic service unavailable */}
     }
     state.error=e.message||'Connection failed';setConnected(false);render()
@@ -501,26 +619,53 @@ async function checkUpdate(manual=true){
   catch(e){if(!sameScope(scope))return;state.version={...state.version,check_status:'error',update_available:false};render();if($('#modal').open&&$('#modal-heading')?.textContent==='Workboard updates')versionModal();if(manual)notify('Update check failed. No update was installed.',true)}
   finally{buttons.forEach(b=>{b.disabled=false;b.textContent='Check GitHub now'})}
 }
-function clearSensitiveState(){resetUpdatePolling();state.update={managed:false,can_install:false,state:'idle'};state.updateOffline=false;state.updateVerified=false;state.rollbackVerified=false;state.maintenancePending=false;state.updatePollExpired=false;state.updateNoticeDismissed=false;state.updateUnknownSince=0;state.updateRequestedVersion='';state.updateSubmitting=false;copyValues.clear();writeStore('workboard.project','');state.me=null;state.projects=[];state.tasks=[];state.events=[];state.workers=[];state.tokens=[];state.project='';state.selected='';state.stats={};state.version={};state.taskTotal=0;state.partial=false;state.last='';drawerEpoch++;if($('#task-drawer').open)$('#task-drawer').close();modalEpoch++;mintAttempt++;mintBusy=false;if($('#modal').open)$('#modal').close();$('#drawer-body').innerHTML='';$('#modal-body').innerHTML=''}
-function signout(){sessionEpoch++;loadEpoch++;state.busy=false;writeStore('workboard.token','');state.token='';state.error='';state.loading=false;clearSensitiveState();render();void refresh({initial:true})}
+function clearSensitiveState(){resetUpdatePolling();state.update={managed:false,can_install:false,state:'idle'};state.updateOffline=false;state.updateVerified=false;state.rollbackVerified=false;state.maintenancePending=false;state.updatePollExpired=false;state.updateNoticeDismissed=false;state.updateUnknownSince=0;state.updateRequestedVersion='';state.updateSubmitting=false;copyValues.clear();writeStore('workboard.project','');state.me=null;state.session=null;state.projects=[];state.tasks=[];state.events=[];state.workers=[];state.tokens=[];state.project='';state.selected='';state.stats={};state.version={};state.taskTotal=0;state.partial=false;state.last='';drawerEpoch++;if($('#task-drawer').open)$('#task-drawer').close();modalEpoch++;mintAttempt++;mintBusy=false;if($('#modal').open)$('#modal').close();$('#drawer-body').innerHTML='';$('#modal-body').innerHTML=''}
+async function signout(){
+  if(!state.me||authBusy||renewBusy||updateLocked()){if(state.me)notify('Account changes are paused. Try again when the current request or update finishes.',true);return}
+  // Sign-out can invalidate a pending one-time token issuance; no late
+  // credential may be shown after the user requested to end this session.
+  sessionEpoch++;const scope=currentScope();authBusy=true;loadEpoch++;state.busy=false;renderNav();
+  let revoked=false,problem=null;
+  try{await api('/session/logout','POST',{})}catch(e){problem=e}
+  // Even an ambiguous response may have reached the server. Confirm whether
+  // the browser credential was actually invalidated before saying signed out.
+  try{const actual=await cookiePrincipal();if(sameScope(scope)&&actual.id!==state.me?.id){authBusy=false;replacePrincipal(actual);sessionChanged();await refresh({initial:true});notify('The browser is signed in to a different account. Check Settings.',true);return}}
+  catch(e){if(e.status===401)revoked=true}
+  finally{authBusy=false}
+  if(!sameScope(scope))return;
+  if(revoked){legacyTabToken='';replacePrincipal(null);sessionChanged();loginModal();notify('Signed out');return}
+  render();
+  notify(problem?.status===503?'Sign-out is unavailable during maintenance. Your session has not been confirmed ended.':'Could not confirm sign-out. Your browser may still be signed in; try again.',true);
+}
 async function handleSubmit(form){
   const btn=form.querySelector('button[type="submit"]'),err=form.querySelector('.dialog-error');
-  if(btn?.disabled)return;
+  if(btn?.disabled||authBusy)return;
   if(btn)btn.disabled=true;if(err)err.hidden=true;
   const data=Object.fromEntries(new FormData(form).entries()),type=form.dataset.form,id=form.dataset.id;
   try{
     if(type==='install-update'){await queueUpdate(String(form.dataset.version||''));return}
     if(type==='cancel-update'){await cancelQueuedUpdate();return}
     if(updateLocked()&&!['login','bootstrap'].includes(type))throw Error('Board changes are paused while a managed update is being resolved.');
-    if(type==='login'){
-      const token=String(data.token).trim();
-      const me=await api('/me','GET',undefined,token);
-      sessionEpoch++;state.token=token;state.me=me;writeStore('workboard.token',data.remember==='yes'?token:'');closeModal();await refresh({initial:true});notify('Connected');return;
+    if(type==='login'||type==='change-token'){
+      const token=String(data.token||'').trim();data.token='';
+      const input=form.elements.namedItem('token');if(input)input.value='';
+      if(!token)throw Error('Enter your access token.');
+      await enteredToken(token,data.remember==='yes',type==='change-token');return;
     }
     if(type==='bootstrap'){
-      const res=await api('/setup','POST',{name:data.name,setup_token:data.setup_token},'');
-      if(!res.token)throw Error('The server did not return a setup token. Check its local bootstrap instructions.');
-      sessionEpoch++;state.token=res.token;writeStore('workboard.token','');closeModal();await refresh({initial:true});revealToken(res.token,'Your administrator token');return;
+      const setupSecret=String(data.setup_token||'');data.setup_token='';
+      const input=form.elements.namedItem('setup_token');if(input)input.value='';
+      authBusy=true;loadEpoch++;
+      let token='',me=null;
+      try{
+        const res=await api('/setup','POST',{name:data.name,setup_token:setupSecret});
+        if(typeof res.token!=='string'||!/^awb_[A-Za-z0-9_-]{43}$/.test(res.token))throw Error('The server did not return a setup token. Check its local bootstrap instructions.');
+        token=res.token;
+        try{me=await loginWithToken(token,true)}catch{/* Always reveal the only administrator token below. */}
+      }finally{authBusy=false}
+      if(me){replacePrincipal(me);sessionChanged();await refresh({initial:true})}
+      else{state.health={...state.health,setup_required:false};state.loading=false;render()}
+      revealToken(token,'Your administrator token',null, !me);return;
     }
     if(type==='project'){
       const res=await api('/projects','POST',{name:data.name,description:data.description});state.project=res.project.id;writeStore('workboard.project',state.project);closeModal();await refresh({force:true});notify('Project created');return;
@@ -579,7 +724,7 @@ async function handleSubmit(form){
 document.addEventListener('submit',e=>{const f=e.target.closest('form[data-form]');if(!f)return;e.preventDefault();void handleSubmit(f)});
 document.addEventListener('click',async e=>{
   const b=e.target.closest('button');
-  if(!b||b.disabled)return;
+  if(!b||b.disabled||authBusy)return;
   if(b.hasAttribute('data-view')){setView(b.dataset.view);return}
   if(b.hasAttribute('data-view-link')){setView(b.dataset.viewLink);return}
   if(b.dataset.task){void openTask(b.dataset.task);return}
@@ -592,12 +737,15 @@ document.addEventListener('click',async e=>{
   if(action==='theme'){const theme=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=theme;setPref('workboard.theme',theme);return}
   if(action==='clear-filters'){state.query='';state.priority='';state.status='';render();return}
   if(action==='login'){loginModal();return}
-  if(action==='signout'){signout();return}
+  if(action==='signout'){void signout();return}
+  if(action==='change-token'){changeTokenModal();return}
+  if(action==='remember-session'){if(!sessionMutationBlocked())void renewBrowserSession(b.dataset.remember==='true');return}
+  if(action==='bootstrap-signin'){closeModal();loginModal();return}
   if(action==='install-update'){updateModal();return}
   if(action==='cancel-update'){cancelUpdateModal();return}
   if(action==='refresh-update'){void pollUpdate({manual:true});return}
   if(action==='dismiss-update'){if(!updateLocked()){state.updateNoticeDismissed=true;renderUpdateUI()}return}
-  if(updateLocked()&&['new-project','new-task','new-token','invite-member','revoke-token','edit-task','approve','rework','toggle-hold','mark-ready','check-update'].includes(action)){notify('Board changes are paused while the update is being resolved.',true);return}
+  if((updateLocked()||renewBusy)&&['new-project','new-task','new-token','invite-member','revoke-token','edit-task','approve','rework','toggle-hold','mark-ready','check-update'].includes(action)){notify('Board changes are paused while the update is being resolved.',true);return}
   if(action==='new-project'&&isAdmin()){projectModal();return}
   if(action==='new-task'&&canManage()&&state.project){taskModal();return}
   if(action==='invite-member'&&canInvite()){inviteModal();return}
@@ -621,7 +769,7 @@ document.addEventListener('click',async e=>{
 });
 document.addEventListener('change',e=>{
   switch(e.target.id){
-    case 'project-select':if(updateLocked()||mintBusy){renderNav();break}closeModal();sessionEpoch++;state.project=e.target.value;writeStore('workboard.project',state.project);state.query='';state.priority='';state.status='';state.tasks=[];state.stats={};state.events=[];state.workers=[];if($('#task-drawer').open)$('#task-drawer').close();void refresh({initial:true});break;
+    case 'project-select':if(updateLocked()||mintBusy||authBusy||renewBusy){renderNav();break}closeModal();sessionEpoch++;state.project=e.target.value;writeStore('workboard.project',state.project);state.query='';state.priority='';state.status='';state.tasks=[];state.stats={};state.events=[];state.workers=[];if($('#task-drawer').open)$('#task-drawer').close();void refresh({initial:true});break;
     case 'priority-filter':state.priority=e.target.value;render();break;
     case 'status-filter':state.status=e.target.value;render();break;
     case 'auto-update':setPref('workboard.autoUpdate',e.target.checked?'yes':'no');notify(e.target.checked?'Daily release checks enabled':'Daily release checks disabled');break;
@@ -630,24 +778,40 @@ document.addEventListener('change',e=>{
 document.addEventListener('input',e=>{if(e.target.id==='task-search'){const start=e.target.selectionStart,end=e.target.selectionEnd;state.query=e.target.value;render();const input=$('#task-search');if(input){input.focus({preventScroll:true});try{input.setSelectionRange(start,end)}catch{}}}});
 $('#task-drawer').addEventListener('close',()=>{if(!$('#task-drawer').open){drawerEpoch++;state.selected='';$('#drawer-body').innerHTML=''}});
 $('#modal').addEventListener('close',()=>{if(!$('#modal').open){modalEpoch++;clearReveal();$('#modal-body').innerHTML=''}});
-$('#modal').addEventListener('cancel',e=>{if(mintBusy||copyValues.has('reveal-token'))e.preventDefault()});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#modal').open&&(mintBusy||copyValues.has('reveal-token')))e.preventDefault()});
+$('#modal').addEventListener('cancel',e=>{if(mintBusy||authBusy||copyValues.has('reveal-token'))e.preventDefault()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#modal').open&&(mintBusy||authBusy||copyValues.has('reveal-token')))e.preventDefault()});
 // A back-forward cached page must never resurrect a one-time credential.
 let interruptedMint=false;
 window.addEventListener('pagehide',()=>{
+  // Credential fields never survive BFCache restoration.
+  document.querySelectorAll('input[type="password"]').forEach(input=>{input.value=''});
   if(mintBusy){
     interruptedMint=true;mintAttempt++;mintBusy=false;closeModal();
   }else if(copyValues.has('reveal-token'))closeModal();
 });
 window.addEventListener('pageshow',e=>{
-  if(e.persisted&&interruptedMint){
-    interruptedMint=false;
-    if(isAdmin()){setView('setup');notify('A credential request may have completed. Review members before creating another.',true)}
-  }
+  if(!e.persisted||authBusy)return;
+  const reviewMint=interruptedMint;interruptedMint=false;
+  sessionEpoch++;loadEpoch++;clearSensitiveState();state.loading=true;render();
+  void refresh({initial:true}).then(()=>{
+    if(reviewMint&&isAdmin()){setView('setup');notify('A credential request may have completed. Review members before creating another.',true)}
+  });
 });
 window.addEventListener('hashchange',()=>setView(readView()));
 const theme=getPref('workboard.theme')||((window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light');document.documentElement.dataset.theme=theme==='dark'?'dark':'light';
 if(!['board','list'].includes(state.mode))state.mode='board';
 state.view=readView();
+// Notify other tabs of an account change without transmitting any identity
+// or secret. Every tab verifies the new cookie independently.
+try{
+  sessionSignal=new BroadcastChannel('workboard-session:'+SERVICE.base);
+  sessionSignal.onmessage=e=>{
+    if(e.data!=='changed'||authBusy)return;
+    resyncBrowserIdentity();
+  };
+}catch{}
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible'&&!authBusy&&!renewBusy&&!state.busy&&!$('#modal').open)void refresh({force:true});
+});
 void refresh({initial:true});
-setInterval(()=>{if(document.visibilityState==='visible'&&state.me&&!state.busy&&!updateLocked()&&!$('#modal').open&&!$('#task-drawer').open)void refresh()},20000);
+setInterval(()=>{if(document.visibilityState==='visible'&&state.me&&!state.busy&&!authBusy&&!renewBusy&&!updateLocked()&&!$('#modal').open&&!$('#task-drawer').open)void refresh()},20000);

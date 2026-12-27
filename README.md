@@ -46,13 +46,13 @@ not filesystem enforcement.
 Install Docker with a current Compose v2 release. Clone the repository and run:
 
 ```sh
-git clone --branch v0.2.0 https://github.com/KareszD/agent-workboard.git
+git clone --branch v0.2.2 https://github.com/KareszD/agent-workboard.git
 cd agent-workboard
 docker compose up -d --build --wait
 docker compose exec -T board python -m board init --name owner
 ```
 
-Use the published tag you intend to run (this guide corresponds to v0.2.0).
+Use the published tag you intend to run (this guide corresponds to v0.2.2).
 If your Compose lacks the `--wait` flag, upgrade Compose or check the health
 endpoint manually after starting.
 
@@ -60,6 +60,25 @@ The last command initializes the first administrator and prints its token as JSO
 **once**. Copy it privately to a password manager or another appropriate secret
 store. Do not paste it into a task or commit it to source control. Open
 [http://127.0.0.1:8765](http://127.0.0.1:8765) and authenticate with the token.
+
+**Stay signed in:** When you sign into the browser once, leave **Keep me
+signed in** selected on your own device. Workboard uses an opaque HttpOnly
+browser session cookie, not your API access token in browser storage. A
+remembered session lasts up to 90 days since renewal, renews while you
+continue using the board, and has a one-year maximum lifetime. Uncheck the
+option on shared computers: the browser gets a session-only cookie with a
+24-hour server limit. Open **Settings** any time to change the access token,
+change the remember preference or sign out/forget this browser. A wrong new
+token keeps your current session; a successful change revokes the previous
+browser session without revoking its API credential. Revoking the API
+credential itself signs out all its browser sessions. An expired or revoked
+session requires a new sign-in.
+
+If upgrading from an old browser tab that remembered the token only for that
+tab, the app exchanges it for a session-only cookie when possible and removes
+the old stored token; you can enable persistent sign-in in Settings. Other
+existing users sign in once with their token. CLI/agent bearer credentials and
+leases are unchanged.
 
 The repository's CI runs a real Docker startup, first-run initialization and
 restart/persistence check; consult its current results for the tagged release.
@@ -89,6 +108,13 @@ BOARD_PUBLIC_PORT=8876 docker compose up -d --build --wait
 
 On PowerShell, set `$env:BOARD_PUBLIC_PORT = '8876'` before the Compose command.
 Use the same alternate port in your browser and CLI URL.
+
+Compose pins the default browser origin to the exact local address
+`http://127.0.0.1:<published-port>` (not `localhost`). This lets the
+loopback-published Docker port use browser sessions through its container
+network hop. For a real HTTPS reverse proxy, set `BOARD_BROWSER_ORIGIN`
+to its exact public origin, e.g. `https://work.example`, before starting
+Compose. Do not set a wildcard, path, or untrusted origin.
 
 ### Option B — Python, without Docker
 
@@ -186,7 +212,13 @@ proxying to Workboard, and rewrite the stock HTML asset paths `/app.js` and
 derives the actual same-origin service base from its script path, so copied
 sign-in instructions and `BOARD_URL` use the mounted URL rather than the
 domain root. Forward `/team-board/api/v1/*` to the corresponding stock API
-path. Do not put credentials in the mount URL.
+path. Do not put credentials in the mount URL. Reverse proxies must also rewrite
+the stock browser-session cookie's exact `Path=/api/v1/` to
+`Path=/team-board/api/v1/` (including deletion responses). Preserve
+`HttpOnly`, `SameSite=Strict`, `Secure`, and `Max-Age`, do not add a
+Domain attribute, and do not forward this cookie to unrelated services.
+Preserve the public Host and browser Origin; never synthesize an Origin from
+untrusted forwarded headers.
 
 ### Issue tokens by CLI
 
@@ -265,6 +297,27 @@ Local development defaults are intentionally not an Internet deployment guide.
 The optional `BOARD_SETUP_TOKEN` server setting enables HTTP first-run setup
 only when explicitly configured; the local `init` command is recommended.
 Do not place setup credentials in committed Compose or environment files.
+
+Browser sessions require HTTPS for network access. The only plaintext
+browser mode is an exact external loopback Origin and Host authority, including
+the port. A Docker loopback-published port or local reverse proxy may reach the
+backend from an internal non-loopback peer; the browser is still signing in
+through its actual loopback URL. Non-loopback HTTP browser origins are never
+allowed. For a TLS proxy, preserve the original public Host and Origin and
+preferably set the exact HTTPS origin in `BOARD_BROWSER_ORIGIN` (scheme and
+authority only, no path). The browser sends a same-origin custom mutation
+header and the current nonsecret identity ID; no CORS or cookie-auth mutation
+without these checks. No generic `X-Forwarded-Proto` trust. API clients keep
+using explicit bearer credentials as before.
+
+An older enrolled immutable supervisor may not forward the new optional
+`BOARD_BROWSER_ORIGIN` setting. Existing HTTPS and loopback-published
+Docker browser URLs remain compatible through exact Origin/Host validation;
+enforce any additional origin allowlist at your reverse proxy. Recreate the
+base image from the current verified tag when convenient to forward the
+optional setting, retaining the existing named data volume (never
+`down --volumes`). The in-app update does not replace the immutable
+supervisor or container itself.
 
 ## Backup and restore
 

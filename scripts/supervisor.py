@@ -812,7 +812,7 @@ class Supervisor:
         # agent shell (BOARD_TOKEN, model-provider keys, GH_TOKEN, PYTHONPATH...).
         keep = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR",
                 "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USER", "USERNAME", "LOGNAME",
-                "LANG", "LANGUAGE", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR", "BOARD_UPDATE_CHECKS"}
+                "LANG", "LANGUAGE", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR", "BOARD_UPDATE_CHECKS", "BOARD_BROWSER_ORIGIN"}
         env = {k: v for k, v in os.environ.items() if k.upper() in keep or k.upper().startswith("LC_")}
         if os.environ.get("BOARD_SETUP_TOKEN"):
             # Bootstrap secret is not needed once any administrator is created.

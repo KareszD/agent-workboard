@@ -340,6 +340,20 @@ class WorkflowEngineTest(unittest.TestCase):
         self.assertTrue(self.ok("GET",P+f"/tasks/{ids2['build']}",different)["task"]["workflow"]["can_approve"])
         self.action(ids2["build"],"approve",different,{"note":"Separate human review"})
 
+    def test_frozen_run_digest_corruption_fails_closed(self):
+        self.ok("POST",W+"/templates",self.admin,self.simple())
+        run=self.start_run(template_id="simple",run_key="frozen-integrity-check")
+        ids=self.tids(run)
+        self.complete_step(ids["build"])
+        with closing(sqlite3.connect(self.db)) as c:
+            raw=c.execute("SELECT definition FROM workboard_workflow_runs WHERE id=?",(run["id"],)).fetchone()[0]
+            modified=json.loads(raw); modified["title"]="Corrupted frozen definition"
+            c.execute("UPDATE workboard_workflow_runs SET definition=? WHERE id=?",(json.dumps(modified),run["id"]))
+            c.commit()
+        self.assertEqual(409,self.call("GET",W+"/runs/"+run["id"],self.admin)[0])
+        self.assertEqual(409,self.decision(run["id"],key="accept")[0])
+        self.assertEqual("ready",self.ok("GET",P+"/tasks/"+ids["accept"],self.admin)["task"]["status"])
+
     def test_legacy_rows_preserved_by_additive_schema(self):
         with tempfile.TemporaryDirectory() as tmp:
             db=Path(tmp)/"legacy.sqlite"

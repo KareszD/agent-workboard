@@ -277,6 +277,19 @@ def fetch_run(c,project,rid):
     return row
 
 
+def run_definition(run):
+    """The durable run must still match its frozen version/digest."""
+    try:
+        definition=_decode(run["definition"],{})
+        if (not isinstance(definition,dict) or definition.get("id")!=run["template_id"]
+            or definition.get("version")!=run["template_version"]
+            or not secrets.compare_digest(digest(definition),run["template_digest"])):
+            raise ValueError("frozen run integrity")
+    except (ValueError,TypeError,KeyError):
+        raise BoardError(409,"Workflow run definition integrity check failed") from None
+    return definition
+
+
 def run_steps(c,project,rid):
     return {r["step_key"]:r for r in c.execute("""SELECT * FROM workboard_workflow_steps
                                                   WHERE project_id=? AND run_id=?""",(project,rid))}
@@ -419,7 +432,7 @@ def gate_actor_conflict(c,project,task_ids,principal):
 
 
 def run_view(board,c,project,run,principal,now,detail=True,projected=None,route_ctx=None):
-    definition=_decode(run["definition"],{})
+    definition=run_definition(run)
     by_key={s["key"]:s for s in definition["steps"]}
     mappings=run_steps(c,project,run["id"])
     rows=projected if projected is not None else projected_rows(board,c,project,now)
@@ -561,7 +574,7 @@ def gate_decision(board,c,project,rid,key,body,principal,now):
         raise BoardError(409,"Workflow gate is not awaiting a decision")
     if any(board._task(c,project,tid)["status"]!="done" for tid in _decode(task["depends_on"],[])):
         raise BoardError(409,"Workflow gate prerequisites are not approved")
-    definition=_decode(run["definition"],{})
+    definition=run_definition(run)
     by_key={s["key"]:s for s in definition["steps"]}
     upstream=ancestors(key,by_key)
     at=_iso(now)

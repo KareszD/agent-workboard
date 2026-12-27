@@ -101,7 +101,21 @@ class GitDeliveryTest(unittest.TestCase):
             self.assertEqual(400,conn.getresponse().status)
         finally:
             conn.close()
-        self.assertEqual(413,self.send(b"x"*(1024*1024+1))[0])
+        # Prove rejection from oversized Content-Length before any body is
+        # sent. Sending an entire rejected payload races the server's
+        # intentional close of the unread socket (notably on Windows).
+        conn=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=10)
+        try:
+            conn.putrequest("POST","/api/v1"+W)
+            conn.putheader("Content-Type","application/json")
+            conn.putheader("Content-Length",str(1024*1024+1))
+            conn.putheader("X-Hub-Signature-256","sha256="+digest)
+            conn.putheader("X-GitHub-Delivery",str(uuid.uuid4()))
+            conn.putheader("X-GitHub-Event","workflow_run")
+            conn.endheaders()
+            self.assertEqual(413,conn.getresponse().status)
+        finally:
+            conn.close()
         self.assertEqual(1,len(self.ok("GET",G,self.viewer)["events"]))
 
     def partial(self,raw,secret=SECRET,headers=()):

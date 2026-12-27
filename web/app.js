@@ -471,12 +471,13 @@ async function missionAction(type){
 }
 document.addEventListener('change',e=>{const s=missionSession;if(s&&missionPresent(s)&&['mc-group','mc-actor'].includes(e.target.id)){s[e.target.id==='mc-group'?'group':'actor']=e.target.value;missionPaint(s)}});
 
-let overviewState={scope:null,data:null,error:'',epoch:0};
-function overviewReset(){missionEnd();overviewState={scope:null,data:null,error:'',epoch:overviewState.epoch+1}}
+const OVERVIEW_EVIDENCE_PREVIEW=4;
+let overviewState={scope:null,data:null,error:'',epoch:0,pinsExpanded:false,suggestionsExpanded:false};
+function overviewReset(){missionEnd();overviewState={scope:null,data:null,error:'',epoch:overviewState.epoch+1,pinsExpanded:false,suggestionsExpanded:false}}
 function overviewCurrent(){return overviewState.scope&&sameScope(overviewState.scope)?overviewState.data:null}
 async function overviewFetch(){
   const scope=currentScope(),epoch=++overviewState.epoch;
-  if(!overviewState.scope||!sameScope(overviewState.scope)){overviewState.scope=scope;overviewState.data=null}
+  if(!overviewState.scope||!sameScope(overviewState.scope)){overviewState.scope=scope;overviewState.data=null;overviewState.pinsExpanded=false;overviewState.suggestionsExpanded=false}
   overviewState.error='';
   try{const data=await api(projectPath('/overview'));if(sameScope(scope)&&epoch===overviewState.epoch){overviewState.data=data;overviewState.error=''}}
   catch(e){if(sameScope(scope)&&epoch===overviewState.epoch){overviewState.data=null;overviewState.error=e.message||'Unable to load project overview'}}
@@ -484,6 +485,28 @@ async function overviewFetch(){
 function overviewCount(value){const n=Number(value);return Number.isSafeInteger(n)&&n>=0?n:0}
 function overviewBars(values,keys,maximum){
   return keys.map(([key,label])=>{const n=overviewCount(values?.[key]);return '<div class="overview-bar"><span>'+h(label)+'</span><meter min="0" max="'+Math.max(1,maximum)+'" value="'+n+'" aria-label="'+h(label)+' '+n+'"></meter><strong>'+n+'</strong></div>'}).join('')
+}
+function overviewActorMix(values,keys,maximum){
+  const max=Math.max(1,overviewCount(maximum));
+  let offset=0;
+  const segments=keys.map(([key,label])=>{
+    const n=overviewCount(values?.[key]),width=Math.min(n,Math.max(0,max-offset)),x=offset;
+    offset+=width;
+    return width?'<rect class="overview-mix-'+h(key)+'" x="'+x+'" y="0" width="'+width+'" height="10"><title>'+h(label+' '+n)+'</title></rect>':'';
+  }).join('');
+  const summary=keys.map(([key,label])=>label+' '+overviewCount(values?.[key])).join(', ');
+  return '<svg class="overview-actor-mix" viewBox="0 0 '+max+' 10" preserveAspectRatio="none" role="img" aria-label="'+h(summary)+'"><rect class="overview-mix-track" width="'+max+'" height="10"/>'+segments+'</svg>';
+}
+function overviewEvidenceDisclosure(command,id,expanded,label){
+  return '<button type="button" class="button subtle overview-evidence-toggle" data-overview="'+h(command)+'" aria-controls="'+h(id)+'" aria-expanded="'+String(expanded)+'">'+h(label)+'</button>';
+}
+function overviewEvidenceCard(p,o,historical=false){
+  const attachment=historical||p.kind==='attachment',url=!attachment&&p.kind==='link'?overviewLink(p.reference):null;
+  return '<article class="overview-evidence-card" '+(attachment?'data-overview-media="'+h(p.reference)+'" data-overview-task="'+h(p.task_id)+'"':'')+'><div class="overview-evidence-visual">'+
+    (attachment?'<span>Private image attachment</span><div class="overview-media-preview" aria-live="polite"></div><small class="overview-media-note">Preview not available</small>':'<span>Recorded evidence link</span>')+
+    '</div><div class="overview-evidence-body"><strong>'+h(p.caption)+'</strong><small>'+h(p.task_id)+(historical?'':' · Pinned '+h(ago(p.at)))+'</small><div class="action-row">'+
+    button('Open task','data-task="'+h(p.task_id)+'"')+(url?'<a class="button" href="'+h(url)+'" target="_blank" rel="noopener noreferrer">Open evidence</a>':'')+
+    (o.can_manage&&!updateLocked()?(historical?button('Pin image','data-overview="pin-suggestion" data-id="'+h(p.reference)+'" data-task-id="'+h(p.task_id)+'"'):button('Unpin','data-overview="unpin" data-id="'+h(p.id)+'"','button subtle')):'')+'</div></div></article>';
 }
 function overviewPanel(title,description,content,actions=''){
   return '<section class="panel overview-panel"><header class="overview-panel-head"><div><h2>'+h(title)+'</h2><p class="muted">'+h(description)+'</p></div>'+(actions?'<div class="action-row">'+actions+'</div>':'')+'</header>'+content+'</section>'
@@ -500,10 +523,10 @@ function renderOverview(){
   const states=[['total','Tasks',s.total],['done','Done',s.by_status?.done],['active','Active leases',s.active_leases],['ready','Ready',s.by_status?.ready],['review','Awaiting review',s.by_status?.review],['playtest','Needs playtest',s.by_status?.playtest],['blocked','Blocked',s.by_status?.blocked],['stale','Expired leases',s.stale_leases]];
   const cards='<div class="overview-kpis">'+states.map(([key,label,n])=>'<article class="overview-kpi '+key+'"><span>'+h(label)+'</span><strong>'+overviewCount(n)+'</strong></article>').join('')+'</div>';
   const categories=[['implementation','Implementation'],['review','Review / test'],['research','Research'],['other','Other'],['unknown','Unknown']];
-  const actors=arr(c.actors);
+  const actors=arr(c.actors),actorMaximum=Math.max(1,...actors.map(a=>overviewCount(a.submitted_cards)));
   const contributions='<div class="overview-totals"><div><strong>'+overviewCount(c.submitted_cards)+'</strong><span>Distinct actor–task submissions</span></div><div><strong>'+overviewCount(c.approved_done)+'</strong><span>Verified approved Done</span></div><div><strong>'+overviewCount(c.legacy_playtest_cards)+'</strong><span>Historical playtest cards</span></div></div>'+
-    '<div class="overview-category-bars">'+overviewBars(c.categories,categories,overviewCount(c.submitted_cards))+'</div>'+
-    (actors.length?'<div class="overview-table-wrap"><table class="overview-table"><thead><tr><th>Recorded actor</th><th>Submitted</th><th>Approved Done</th><th>Legacy playtest</th><th>Active now</th></tr></thead><tbody>'+actors.map(a=>'<tr><td><strong>'+h(a.label)+'</strong><small>Actor '+h(String(a.key||'').slice(-6))+'</small><div class="overview-actor-bars">'+overviewBars(a.categories,categories,overviewCount(a.submitted_cards))+'</div></td><td>'+overviewCount(a.submitted_cards)+'</td><td>'+overviewCount(a.approved_done)+'</td><td>'+overviewCount(a.legacy_playtest_cards)+'</td><td>'+overviewCount(a.active_now)+'</td></tr>').join('')+'</tbody></table></div>':'<p class="overview-empty">No active leases, recorded submissions or historical playtest transitions yet.</p>')+
+    '<div class="overview-category-bars">'+overviewBars(c.categories,categories,overviewCount(c.submitted_cards))+'</div>'+(actors.length?'<div class="overview-mix-legend">'+categories.map(([key,label])=>'<span class="overview-mix-key overview-mix-key-'+h(key)+'">'+h(label)+'</span>').join('')+'</div>':'')+
+    (actors.length?'<div class="overview-table-wrap"><table class="overview-table"><thead><tr><th>Recorded actor</th><th>Submitted</th><th>Approved Done</th><th>Legacy playtest</th><th>Active now</th></tr></thead><tbody>'+actors.map(a=>'<tr><td><strong>'+h(a.label)+'</strong><small>Actor '+h(String(a.key||'').slice(-6))+'</small><div class="overview-actor-chart">'+overviewActorMix(a.categories,categories,actorMaximum)+'</div></td><td>'+overviewCount(a.submitted_cards)+'</td><td>'+overviewCount(a.approved_done)+'</td><td>'+overviewCount(a.legacy_playtest_cards)+'</td><td>'+overviewCount(a.active_now)+'</td></tr>').join('')+'</tbody></table></div>':'<p class="overview-empty">No active leases, recorded submissions or historical playtest transitions yet.</p>')+
     (overviewCount(c.actor_count)>actors.length?'<p class="muted">Showing '+actors.length+' of '+overviewCount(c.actor_count)+' recorded actors; totals cover the complete analyzed history.</p>':'')+
     '<p class="overview-note">Distinct native submissions are deduplicated by recorded identity and task; categories use explicit current task kind. Approved Done requires recorded native submission followed by approval and current Done status. Historical transitions are separate, not verified approvals.</p>';
   const workerRows=arr(w.items);
@@ -518,10 +541,14 @@ function renderOverview(){
    '<p class="overview-note">Owner-recorded outcomes only; not automatically verified provider usage, billing or quota. Total '+overviewCount(q.batches)+' batches, '+overviewCount(q.successful)+' successful, '+overviewCount(q.truncated)+' truncated, '+overviewCount(q.failed)+' failed across '+overviewCount(q.provider_count)+' providers. '+(overviewCount(q.provider_count)>providers.length?'Showing top '+providers.length+' providers. ':'')+overviewCount(q.legacy_unclassified_receipts)+' historical run receipts have no structured consultation outcomes and are not counted.</p>';
   const recent=arr(q.recent);
   const recentBatches=recent.length?'<details class="overview-batches"><summary>Recent documented batches ('+recent.length+')</summary><div class="overview-workers">'+recent.map(row=>'<article><div><strong>'+h(row.provider)+' · '+h(row.task_id)+'</strong><small>'+h(formatDate(row.at))+' · '+overviewCount(row.successful)+' successful / '+overviewCount(row.truncated)+' truncated / '+overviewCount(row.failed)+' failed</small><p>'+h(row.source)+'</p></div>'+button('Open task','data-task="'+h(row.task_id)+'"')+'</article>').join('')+'</div></details>':'';
-  const items=arr(o.progress);
-  const progressContent=items.length?'<div class="overview-progress">'+items.map(p=>{const url=p.kind==='link'?overviewLink(p.reference):null;return '<article class="overview-evidence-card" '+(p.kind==='attachment'?'data-overview-media="'+h(p.reference)+'" data-overview-task="'+h(p.task_id)+'"':'')+'><div class="overview-evidence-visual">'+(p.kind==='attachment'?'<span>Image evidence</span><div class="overview-media-preview" aria-live="polite"></div>':'<span>Recorded evidence link</span>')+'</div><div class="overview-evidence-body"><strong>'+h(p.caption)+'</strong><small>'+h(p.task_id)+' · Pinned '+h(ago(p.at))+'</small><div class="action-row">'+button('Open task','data-task="'+h(p.task_id)+'"')+(url?'<a class="button" href="'+h(url)+'" target="_blank" rel="noopener noreferrer">Open evidence</a>':'')+(o.can_manage&&!updateLocked()?button('Unpin','data-overview="unpin" data-id="'+h(p.id)+'"','button subtle'):'')+'</div></div></article>'}).join('')+'</div>':'<p class="overview-empty">No progress evidence selected yet. Owners can pin actual task evidence links or private image attachments. No external images are loaded automatically.</p>';
-  const suggestions=arr(o.suggested_images);
-  const suggestedContent=suggestions.length?'<h3 class="overview-suggestions-title">Available historical images</h3><p class="overview-note">Recent image evidence attached to Done cards. Not automatically curated, and not a claim of reviewed approval.</p><div class="overview-progress">'+suggestions.map(p=>'<article class="overview-evidence-card" data-overview-media="'+h(p.reference)+'" data-overview-task="'+h(p.task_id)+'"><div class="overview-evidence-visual"><span>Historical image</span><div class="overview-media-preview" aria-live="polite"></div></div><div class="overview-evidence-body"><strong>'+h(p.caption)+'</strong><small>'+h(p.task_id)+'</small><div class="action-row">'+button('Open task','data-task="'+h(p.task_id)+'"')+(o.can_manage&&!updateLocked()?button('Pin image','data-overview="pin-suggestion" data-id="'+h(p.reference)+'" data-task-id="'+h(p.task_id)+'"'):'')+'</div></div></article>').join('')+'</div>':'';
+  const items=arr(o.progress),pinsExpanded=overviewState.pinsExpanded;
+  const shown=pinsExpanded?items:items.slice(0,OVERVIEW_EVIDENCE_PREVIEW);
+  const progressContent=items.length?'<div class="overview-progress" id="overview-pinned-evidence">'+shown.map(p=>overviewEvidenceCard(p,o)).join('')+'</div>'+
+    (items.length>OVERVIEW_EVIDENCE_PREVIEW?overviewEvidenceDisclosure('toggle-pins','overview-pinned-evidence',pinsExpanded,pinsExpanded?'Show latest '+OVERVIEW_EVIDENCE_PREVIEW:'Show all '+items.length+' pinned items'):'')
+    :'<p class="overview-empty">No progress evidence selected yet. Owners can pin actual task evidence links or private image attachments. No external images are loaded automatically.</p>';
+  const suggestions=arr(o.suggested_images),suggestionsExpanded=overviewState.suggestionsExpanded;
+  const suggestedContent=suggestions.length?'<section class="overview-historical">'+overviewEvidenceDisclosure('toggle-suggestions','overview-historical-evidence',suggestionsExpanded,suggestionsExpanded?'Hide historical images':'Available historical images ('+suggestions.length+')')+
+    '<div id="overview-historical-evidence"'+(suggestionsExpanded?'':' hidden')+'>'+(suggestionsExpanded?'<p class="overview-note">Recent image evidence attached to Done cards. Not automatically curated, and not a claim of reviewed approval.</p><div class="overview-progress">'+suggestions.map(p=>overviewEvidenceCard(p,o,true)).join('')+'</div>':'')+'</div></section>':'';
   return head+'<p class="overview-snapshot">Verified snapshot · '+h(formatDate(o.as_of))+'</p>'+cards+
     '<div class="overview-layout">'+overviewPanel('Agent contributions','Distinct recorded work and final accepted delivery.',contributions)+overviewPanel("Who’s working",'Record of current leases and historical worker presence.',workerContent,button('Agents','data-view-link="agents"'))+
     overviewPanel('Delivery flow','Last six hours of confirmed actions, not inferred productivity.',flowContent)+overviewPanel('Recorded consultations','Explicit non-worker consultation batch outcomes.',consultationContent+recentBatches,o.can_manage&&!updateLocked()?button('Record batch','data-overview="consultation"'):'')+
@@ -538,6 +565,15 @@ function overviewModal(type,item=null){
 async function overviewAction(b){
   const cmd=b.dataset.overview;
   if(cmd==='refresh'){await overviewFetch();if(state.view==='overview')render();return}
+  if(cmd==='toggle-pins'||cmd==='toggle-suggestions'){
+    if(state.view!=='overview'||!overviewCurrent())return;
+    if(cmd==='toggle-pins')overviewState.pinsExpanded=!overviewState.pinsExpanded;
+    else overviewState.suggestionsExpanded=!overviewState.suggestionsExpanded;
+    render();
+    const next=document.querySelector('[data-overview='+cmd+']');
+    if(next)next.focus({preventScroll:true});
+    return;
+  }
   if(!canManage()||updateLocked())throw Error('Project owner access required.');
   if(cmd==='unpin'){const item=arr(overviewCurrent()?.progress).find(p=>p.id===b.dataset.id);if(item)overviewModal(cmd,item)}
   else if(cmd==='pin-suggestion'){const item=arr(overviewCurrent()?.suggested_images).find(p=>p.reference===b.dataset.id&&p.task_id===b.dataset.taskId);if(item)overviewModal('attachment',item)}

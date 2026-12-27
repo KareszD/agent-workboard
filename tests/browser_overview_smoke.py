@@ -169,6 +169,145 @@ class BrowserOverview(unittest.TestCase):
         self.assertTrue(browser.js("performance.getEntriesByType('resource').every(e=>new URL(e.name).origin===location.origin)"))
         print(kind+": Overview default/scope/read-only/batch/pin/drawer/viewer/width PASS",flush=True)
 
+    def test_compact_evidence_and_contribution_mix(self):
+        # Actual scoped API writes against the synthetic loopback fixture only.
+        links=[f"https://example.com/evidence/{i}" for i in range(6)]
+        done=self.new("Synthetic implementation",kind="code")
+        self.submit(done,self.a,links)
+        self.action(done,"approve",self.admin)
+        research=self.new("Synthetic research",kind="research")
+        self.submit(research,self.a)
+        self.action(research,"approve",self.admin)
+        review=self.new("Synthetic verified test",kind="test")
+        self.submit(review,self.b)
+        self.action(review,"approve",self.admin)
+        for i,url in enumerate(links):
+            self.ok("POST","/projects/demo/overview/progress",self.admin,
+                    {"id":f"overview-pin-{i:04d}","task_id":done,"kind":"link",
+                     "reference":url,"caption":f"Synthetic evidence {i}"})
+        with closing(sqlite3.connect(self.db)) as c,c:
+            c.execute("CREATE TABLE legacy_attachments(project_id TEXT,id INTEGER,task_id TEXT,mime TEXT)")
+            c.executemany("INSERT INTO legacy_attachments VALUES(?,?,?,?)",[
+                ("demo",123,done,"image/png"),("demo",124,done,"image/png")])
+        self.ok("POST","/projects/demo/overview/progress",self.admin,
+                {"id":"overview-pin-attachment","task_id":done,"kind":"attachment",
+                 "reference":"legacy-123","caption":"Synthetic private attachment"})
+        self.ok("POST","/projects/other/tasks",self.admin,{"title":"Other project only"})
+        browser=Browser()
+        self.addCleanup(browser.close)
+        browser.call("Network.enable")
+        browser.call("Network.setBlockedURLs",{"urls":["https://*"]})
+        browser.navigate(self.base.removesuffix("/api/v1")+"/",1440,900)
+        browser.login(self.admin,remember=False)
+        self.ready_overview(browser)
+        self.assertEqual(browser.js("overviewCurrent().progress.length"),7)
+        self.assertEqual(browser.js("overviewCurrent().suggested_images.length"),1)
+
+        # The compact stacked bars use recorded categories and the same scale
+        # across displayed actors, not a row-normalized productivity score.
+        mixes=browser.js("""(()=>{const actors=overviewCurrent().contributions.actors;
+            return {actors, charts:[...document.querySelectorAll('.overview-actor-mix')].map(e=>({
+              aria:e.getAttribute('aria-label'),max:e.viewBox.baseVal.width,
+              segments:[...e.querySelectorAll('rect:not(.overview-mix-track)')].map(r=>({
+                category:r.getAttribute('class').replace('overview-mix-',''),
+                x:Number(r.getAttribute('x')),width:Number(r.getAttribute('width'))}))
+            }))}})()""")
+        self.assertEqual(len(mixes["actors"]),len(mixes["charts"]))
+        high=max(1,*(a["submitted_cards"] for a in mixes["actors"]))
+        for actor,chart in zip(mixes["actors"],mixes["charts"]):
+            self.assertEqual(chart["max"],high)
+            offset=0
+            for key,label in (("implementation","Implementation"),("review","Review / test"),
+                              ("research","Research"),("other","Other"),("unknown","Unknown")):
+                n=actor["categories"].get(key,0)
+                self.assertIn(f"{label} {n}",chart["aria"])
+                segment=next((x for x in chart["segments"] if x["category"]==key),None)
+                if n:
+                    self.assertEqual(segment,{"category":key,"x":offset,"width":n})
+                    offset+=n
+                else:self.assertIsNone(segment)
+            self.assertEqual(offset,actor["submitted_cards"])
+
+        def grid():
+            return browser.js("""(()=>{const e=document.querySelector('#overview-pinned-evidence');
+                return {columns:getComputedStyle(e).gridTemplateColumns.split(' ').length,
+                  widths:[...e.children].map(c=>c.getBoundingClientRect().width),
+                  captions:[...e.querySelectorAll('.overview-evidence-body strong')].map(c=>c.textContent),
+                  expanded:document.querySelector('[data-overview=toggle-pins]').getAttribute('aria-expanded')}
+            })()""")
+        def key_toggle(command, key="Enter", code="Enter", vk=13):
+            browser.js(f"document.querySelector('[data-overview={command}]').focus()")
+            for typ in ("keyDown","keyUp"):
+                event={"type":typ,"key":key,"code":code,
+                       "windowsVirtualKeyCode":vk,"nativeVirtualKeyCode":vk}
+                if typ=="keyDown":
+                    event["text"]="\r" if key=="Enter" else " "
+                    event["unmodifiedText"]=event["text"]
+                browser.call("Input.dispatchKeyEvent",event)
+            browser.wait_js(f"document.activeElement?.dataset.overview==='{command}'","disclosure focus retained")
+
+        before=self.snapshot()
+        for width,columns in ((1440,4),(1024,2),(390,1)):
+            browser.call("Emulation.setDeviceMetricsOverride",{"width":width,"height":900,
+                                                               "deviceScaleFactor":1,"mobile":width<600})
+            browser.wait_js(f"innerWidth==={width}","responsive viewport")
+            collapsed=grid()
+            self.assertEqual(collapsed["columns"],columns)
+            self.assertEqual(collapsed["expanded"],"false")
+            self.assertEqual(len(collapsed["widths"]),4)
+            self.assertEqual(collapsed["captions"],browser.js("overviewCurrent().progress.slice(0,4).map(x=>x.caption)"))
+            key_toggle("toggle-pins")
+            browser.wait_js("document.querySelectorAll('#overview-pinned-evidence .overview-evidence-card').length===7","all pins")
+            expanded=grid()
+            self.assertEqual(expanded["columns"],columns)
+            self.assertEqual(expanded["expanded"],"true")
+            self.assertEqual(len(expanded["widths"]),7)
+            self.assertEqual(expanded["captions"],browser.js("overviewCurrent().progress.map(x=>x.caption)"))
+            for index,w in enumerate(expanded["widths"]):
+                self.assertAlmostEqual(w,collapsed["widths"][index%columns],delta=1)
+            self.assertEqual(browser.js("document.querySelector('[data-overview=toggle-pins]').getAttribute('aria-controls')"),
+                             "overview-pinned-evidence")
+            self.assertTrue(browser.js("""(()=>{const card=document.querySelector('[data-overview-media="legacy-123"]');
+                return card.querySelector('.overview-media-preview:empty')!==null&&
+                       getComputedStyle(card.querySelector('.overview-media-preview')).display==='none'&&
+                       card.querySelector('.overview-media-note').innerText==='Preview not available'&&
+                       getComputedStyle(card.querySelector('.overview-media-note')).display!=='none'&&
+                       !card.querySelector('img')})()"""))
+            self.verify_width(browser)
+            key_toggle("toggle-pins"," ","Space",32)
+            browser.wait_js("document.querySelectorAll('#overview-pinned-evidence .overview-evidence-card').length===4","latest four pins")
+        self.assertTrue(browser.js("document.querySelector('#overview-historical-evidence').hidden"))
+        key_toggle("toggle-suggestions")
+        browser.wait_js("document.querySelectorAll('#overview-historical-evidence .overview-evidence-card').length===1","historical suggestion")
+        self.assertTrue(browser.js("!!document.querySelector('#overview-historical-evidence [data-overview=pin-suggestion]')"))
+        self.assertEqual(before,self.snapshot(),"disclosure must not write database state")
+
+        # Disclosure state survives refresh within the same scope, but not a
+        # project/account switch. No attachment byte or external fetch added.
+        key_toggle("toggle-pins")
+        browser.js("document.querySelector('[data-overview=refresh]').click()")
+        browser.wait_js("!state.busy&&document.querySelectorAll('#overview-pinned-evidence .overview-evidence-card').length===7","same-scope expansion")
+        browser.js("""(()=>{const s=document.querySelector('#project-select');s.value='other';
+            s.dispatchEvent(new Event('change',{bubbles:true}))})()""")
+        self.ready_overview(browser,"other")
+        self.assertFalse(browser.js("!!document.querySelector('.overview-evidence-card,[data-overview=toggle-pins]')"))
+        browser.js("""(()=>{const s=document.querySelector('#project-select');s.value='demo';
+            s.dispatchEvent(new Event('change',{bubbles:true}))})()""")
+        self.ready_overview(browser)
+        self.assertEqual(grid()["expanded"],"false")
+        self.assertEqual(len(grid()["widths"]),4)
+        self.assertTrue(browser.js("document.querySelector('#overview-historical-evidence').hidden"))
+        browser.js("signout()")
+        browser.wait_js("!!document.querySelector('[data-form=login]')","sign-out")
+        self.assertFalse(browser.js("!!document.querySelector('.overview-evidence-card,.overview-actor-mix')"))
+        browser.login(self.viewer,remember=False)
+        self.ready_overview(browser)
+        self.assertEqual(len(grid()["widths"]),4)
+        key_toggle("toggle-pins")
+        browser.wait_js("document.querySelectorAll('#overview-pinned-evidence .overview-evidence-card').length===7","viewer may expand")
+        self.assertFalse(browser.js("!!document.querySelector('[data-overview=unpin],[data-overview=pin-suggestion]')"))
+        self.assertTrue(browser.js("performance.getEntriesByType('resource').every(e=>new URL(e.name).origin===location.origin)"))
+        self.verify_width(browser)
     def test_root(self): self.exercise("root",1440)
     def test_prefix(self): self.exercise("prefixed",390)
     def test_bridge(self): self.exercise("bridged",390)

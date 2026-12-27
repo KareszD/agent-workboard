@@ -29,8 +29,8 @@ const setPref=(key,val)=>{try{localStorage.setItem(key,val)}catch{}};
 // storage before any network request. New sessions never store API tokens.
 let legacyTabToken=readStore('workboard.token');
 writeStore('workboard.token','');
-const views={board:'Work queue',review:'Review inbox',workflows:'Workflows',oversight:'Oversight',agents:'Agents',activity:'Activity',setup:'Agent setup',member:'My workspace',settings:'Settings'};
-const state={me:null,session:null,health:{},projects:[],project:'',tasks:[],stats:{},workers:[],events:[],tokens:[],routing:null,profile:null,memberData:null,version:{},view:'board',mode:getPref('workboard.mode')||((window.matchMedia&&window.matchMedia('(max-width:760px)').matches)?'list':'board'),query:'',priority:'',status:'',error:'',loading:true,selected:'',last:'',busy:false,update:{managed:false,can_install:false,state:'idle'},updateOffline:false,updateVerified:false,rollbackVerified:false,maintenancePending:false,updatePollExpired:false,updateNoticeDismissed:false,updateUnknownSince:0,updateRequestedVersion:'',updateSubmitting:false};
+const views={overview:'Overview',board:'Work queue',review:'Review inbox',workflows:'Workflows',oversight:'Oversight',agents:'Agents',activity:'Activity',setup:'Agent setup',member:'My workspace',settings:'Settings'};
+const state={me:null,session:null,health:{},projects:[],project:'',tasks:[],stats:{},workers:[],events:[],tokens:[],routing:null,profile:null,memberData:null,version:{},view:'overview',mode:getPref('workboard.mode')||((window.matchMedia&&window.matchMedia('(max-width:760px)').matches)?'list':'board'),query:'',priority:'',status:'',error:'',loading:true,selected:'',last:'',busy:false,update:{managed:false,can_install:false,state:'idle'},updateOffline:false,updateVerified:false,rollbackVerified:false,maintenancePending:false,updatePollExpired:false,updateNoticeDismissed:false,updateUnknownSince:0,updateRequestedVersion:'',updateSubmitting:false};
 const copyValues=new Map();
 let toastTimer;
 let loadEpoch=0;
@@ -94,8 +94,8 @@ function routeAwareStatus(t){return lane(t)==='blocked'?'Blocked':lane(t)==='rea
 const lanes=[['ready','Ready','Eligible to claim','→'],['active','In progress','Currently claimed','●'],['review','Review','Human approval','✓'],['blocked','Blocked','Needs intervention','!'],['done','Done','Completed','↗']];
 function heading(eyebrow,title,description,actions=''){return '<section class="page-heading"><div><p class="eyebrow"><span class="pulse-dot"></span>'+h(eyebrow)+'</p><h1>'+h(title)+'</h1><p class="description">'+h(description)+'</p></div>'+(actions?'<div class="heading-actions">'+actions+'</div>':'')+'</section>'}
 function empty(title,description,action='',error=false){return '<div class="panel empty'+(error?' error':'')+'"><div class="empty-symbol" aria-hidden="true">'+(error?'!':'◈')+'</div><h2>'+h(title)+'</h2><p>'+h(description)+'</p>'+action+'</div>'}
-function setView(view){if(!Object.hasOwn(views,view))view='board';state.view=view;state.query='';state.priority='';state.status='';history.replaceState(null,'','#'+view);render();void refreshSupplement()}
-function readView(){const v=location.hash.slice(1);return Object.hasOwn(views,v)?v:'board'}
+function setView(view){if(!Object.hasOwn(views,view))view='overview';const old=state.view;state.view=view;state.query='';state.priority='';state.status='';history.replaceState(null,'','#'+view);render();if(old==='overview'&&view!=='overview')void refresh({force:true});else void refreshSupplement()}
+function readView(){const v=location.hash.slice(1);return Object.hasOwn(views,v)?v:'overview'}
 function setConnected(connected){const dot=$('#server-dot');dot.className='pulse-dot'+(connected?'':' offline');$('#server-label').textContent=connected?'Server connected':'Connection unavailable'}
 function renderNav(){
   document.querySelectorAll('[data-view]').forEach(v=>{if(v.dataset.view===state.view)v.setAttribute('aria-current','page');else v.removeAttribute('aria-current')});
@@ -105,8 +105,8 @@ function renderNav(){
   $('.project-icon').textContent=String(project?.name||'W').slice(0,1).toUpperCase();
   $('#workspace-name').textContent=project?.name||'Workspace';
   $('#breadcrumb-view').textContent=views[state.view];const unread=$('#oversight-unread');if(unread){unread.hidden=!(ovNotice.scope&&sameScope(ovNotice.scope)&&ovNotice.unread);unread.textContent=unread.hidden?'':'New';unread.setAttribute('aria-label','Unread project updates')}
-  $('#nav-count').textContent=state.tasks.filter(t=>lane(t)==='ready').length||'';
-  $('#review-count').textContent=state.tasks.filter(t=>lane(t)==='review').length||'';
+  $('#nav-count').textContent=(state.view==='overview'?overviewCount(overviewCurrent()?.project_status?.by_status?.ready):state.tasks.filter(t=>lane(t)==='ready').length)||'';
+  $('#review-count').textContent=(state.view==='overview'?overviewCount(overviewCurrent()?.project_status?.by_status?.review)+overviewCount(overviewCurrent()?.project_status?.by_status?.playtest):state.tasks.filter(t=>lane(t)==='review').length)||'';
   $('#new-project').hidden=!isAdmin();$('#new-project').disabled=updateLocked()||authBusy||renewBusy;
   $('#create-task').disabled=!(canManage()&&state.project&&!updateLocked()&&!authBusy&&!renewBusy);
   $('#invite-member').hidden=!(isAdmin()||humanCredential()&&canManage())||!currentProject();$('#invite-member').disabled=!canInvite()||mintBusy;
@@ -376,6 +376,96 @@ async function ovKnowledgeEdit(name){if(!ovManage())return;const scope=currentSc
 async function ovClick(b){const a=b.dataset.ov;if(a==='notice-refresh'||a==='notice-wait'||a==='notice-mark'){if(a==='notice-mark')ovNoticeMark();else{const pending=ovNoticeCheck(a==='notice-wait');if(state.view==='oversight')render();await pending}if(state.view==='oversight')render();else renderNav();return}if(a==='section'){const o=ovEnsure();if(!Object.hasOwn(ovSections,b.dataset.section))return;o.section=b.dataset.section;if(state.view!=='oversight'){setView('oversight');return}render();await Promise.all([ovFetch(),ovNoticeCheck()]);if(state.view==='oversight')render();return}if(a==='refresh'){await Promise.all([ovFetch(),ovNoticeCheck()]);if(state.view==='oversight')render();return}if(a==='task-refresh'){if(state.selected)await ovTaskFetch(state.selected);return}if(a==='capability'){await ovCapability(b.dataset.id);return}if(a==='knowledge-open'){await ovKnowledgeOpen(b.dataset.name);return}if(!ovManage())throw Error('Project owner access required.');if(a==='policy')await ovPolicyModal(b.dataset.id);else if(a==='pause')await ovPolicyModal('*',true);else if(a==='clear-inherited')await ovClearInherited(b.dataset.id);else if(a==='requirements')await ovRequirementsModal();else if(a==='git-link')await ovGitLink();else if(a==='knowledge-new'||a==='knowledge-edit')await ovKnowledgeEdit(b.dataset.name)}
 async function ovSubmit(form,type,data){const scope=currentScope(),epoch=modalEpoch,id=form.dataset.id;if(!ovManage()||form.dataset.project!==scope.project)throw Error('Project or permissions changed. Refresh first.');let path,method='PATCH',body;if(type==='ov-policy'){if(data.confirm!=='yes')throw Error('Confirm all admission policy values.');path='/policy'+(id==='*'?'':'/'+encodeURIComponent(id));body={max_active:ovNumberValue(data.max_active,128,true),daily_reported_tokens:ovNumberValue(data.daily_reported_tokens,1e12,true),daily_reported_usd_micros:ovDollarValue(data.daily_usd,1e12,true)}}else if(type==='ov-clear-inherited'){if(data.confirm!=='yes')throw Error('Explicitly confirm clear of this member-wide inherited cap.');const current=await api(ovPath('/policy'));if(!sameScope(scope)||epoch!==modalEpoch)return;const row=arr(current.subjects).find(x=>x.subject_id===id);if(!row||row.inherited_member_id!==form.dataset.member)throw Error('Inherited cap changed. Refresh and inspect it first.');path='/policy/'+encodeURIComponent(id);body={max_active:null,daily_reported_tokens:null,daily_reported_usd_micros:null}}else if(type==='ov-cap-review'){if(data.confirm!=='yes')throw Error('Confirm exact profile review.');path='/capabilities/'+encodeURIComponent(id)+'/review';body={expected_digest:form.dataset.digest,reviewed:form.dataset.reviewed==='true'}}else if(type==='ov-req'){if(state.selected!==id)throw Error('Task changed.');path='/requirements/'+encodeURIComponent(id);body=ovReqBody(data)}else if(type==='ov-git-link'){if(state.selected!==id)throw Error('Task changed.');if(!/^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$/.test(data.commit_sha))throw Error('Enter a full 40- or 64-character commit object ID.');path='/git/'+encodeURIComponent(id);body={repository_alias:data.repository_alias,commit_sha:data.commit_sha.toLowerCase(),pr_number:ovNumberValue(data.pr_number,Number.MAX_SAFE_INTEGER,true)};if(body.pr_number===0)throw Error('PR number must be positive or blank.')}else if(type==='ov-knowledge'){const name=String(data.name||'').trim();if(!/^[a-z][a-z0-9-]{0,31}$/.test(name))throw Error('Enter a short lowercase pack name.');path='/knowledge/'+encodeURIComponent(name);method='POST';body={kind:data.kind,content:data.content,expected_version:Number(form.dataset.version)}}else throw Error('Unsupported action.');try{await api(ovPath(path),method,body)}catch(e){if(!sameScope(scope)||epoch!==modalEpoch)return;if(e.status===409)throw Error(e.message+' Close and reopen the current view before changing anything.');if(!e.status)throw Error('Request outcome unknown. Refresh current state before retrying.');throw e}if(!sameScope(scope)||epoch!==modalEpoch)return;closeModal();if(type==='ov-req'||type==='ov-git-link'){await ovTaskFetch(id);await refresh({force:true});notify('Task oversight updated');return}await ovFetch();if(state.view==='oversight')render();notify(type==='ov-knowledge'?'Knowledge version published':'Oversight policy updated')}
 
+let overviewState={scope:null,data:null,error:'',epoch:0};
+function overviewReset(){overviewState={scope:null,data:null,error:'',epoch:overviewState.epoch+1}}
+function overviewCurrent(){return overviewState.scope&&sameScope(overviewState.scope)?overviewState.data:null}
+async function overviewFetch(){
+  const scope=currentScope(),epoch=++overviewState.epoch;
+  if(!overviewState.scope||!sameScope(overviewState.scope)){overviewState.scope=scope;overviewState.data=null}
+  overviewState.error='';
+  try{const data=await api(projectPath('/overview'));if(sameScope(scope)&&epoch===overviewState.epoch){overviewState.data=data;overviewState.error=''}}
+  catch(e){if(sameScope(scope)&&epoch===overviewState.epoch){overviewState.data=null;overviewState.error=e.message||'Unable to load project overview'}}
+}
+function overviewCount(value){const n=Number(value);return Number.isSafeInteger(n)&&n>=0?n:0}
+function overviewBars(values,keys,maximum){
+  return keys.map(([key,label])=>{const n=overviewCount(values?.[key]);return '<div class="overview-bar"><span>'+h(label)+'</span><meter min="0" max="'+Math.max(1,maximum)+'" value="'+n+'" aria-label="'+h(label)+' '+n+'"></meter><strong>'+n+'</strong></div>'}).join('')
+}
+function overviewPanel(title,description,content,actions=''){
+  return '<section class="panel overview-panel"><header class="overview-panel-head"><div><h2>'+h(title)+'</h2><p class="muted">'+h(description)+'</p></div>'+(actions?'<div class="action-row">'+actions+'</div>':'')+'</header>'+content+'</section>'
+}
+function overviewLink(value){
+  try{const u=new URL(String(value));if(u.protocol==='https:'&&!u.username&&!u.password&&!u.search&&!u.hash&&!u.port&&/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/i.test(u.hostname)&&! /\.(?:local|localhost|internal)$/i.test(u.hostname))return u.href}catch{}
+  return null
+}
+function renderOverview(){
+  const o=overviewCurrent(),scope=overviewState.scope&&sameScope(overviewState.scope);
+  const head=heading('Project command center','Overview','A verified snapshot of delivery, ownership, consultations and selected evidence.',button('Work queue','data-view-link="board"')+' '+button('Refresh overview','data-overview="refresh"','button primary'));
+  if(!o)return head+(scope&&overviewState.error?empty('Overview unavailable',overviewState.error,button('Retry','data-overview="refresh"','button primary'),true):'<div class="panel loading-panel" role="status">Loading the project overview.</div>');
+  const s=obj(o.project_status),c=obj(o.contributions),w=obj(o.workers),f=obj(o.flow),q=obj(o.consultations);
+  const states=[['total','Tasks',s.total],['done','Done',s.by_status?.done],['active','Active leases',s.active_leases],['ready','Ready',s.by_status?.ready],['review','Awaiting review',s.by_status?.review],['playtest','Needs playtest',s.by_status?.playtest],['blocked','Blocked',s.by_status?.blocked],['stale','Expired leases',s.stale_leases]];
+  const cards='<div class="overview-kpis">'+states.map(([key,label,n])=>'<article class="overview-kpi '+key+'"><span>'+h(label)+'</span><strong>'+overviewCount(n)+'</strong></article>').join('')+'</div>';
+  const categories=[['implementation','Implementation'],['review','Review / test'],['research','Research'],['other','Other'],['unknown','Unknown']];
+  const actors=arr(c.actors);
+  const contributions='<div class="overview-totals"><div><strong>'+overviewCount(c.submitted_cards)+'</strong><span>Distinct actor–task submissions</span></div><div><strong>'+overviewCount(c.approved_done)+'</strong><span>Verified approved Done</span></div><div><strong>'+overviewCount(c.legacy_playtest_cards)+'</strong><span>Historical playtest cards</span></div></div>'+
+    '<div class="overview-category-bars">'+overviewBars(c.categories,categories,overviewCount(c.submitted_cards))+'</div>'+
+    (actors.length?'<div class="overview-table-wrap"><table class="overview-table"><thead><tr><th>Recorded actor</th><th>Submitted</th><th>Approved Done</th><th>Legacy playtest</th><th>Active now</th></tr></thead><tbody>'+actors.map(a=>'<tr><td><strong>'+h(a.label)+'</strong><small>Actor '+h(String(a.key||'').slice(-6))+'</small><div class="overview-actor-bars">'+overviewBars(a.categories,categories,overviewCount(a.submitted_cards))+'</div></td><td>'+overviewCount(a.submitted_cards)+'</td><td>'+overviewCount(a.approved_done)+'</td><td>'+overviewCount(a.legacy_playtest_cards)+'</td><td>'+overviewCount(a.active_now)+'</td></tr>').join('')+'</tbody></table></div>':'<p class="overview-empty">No active leases, recorded submissions or historical playtest transitions yet.</p>')+
+    (overviewCount(c.actor_count)>actors.length?'<p class="muted">Showing '+actors.length+' of '+overviewCount(c.actor_count)+' recorded actors; totals cover the complete analyzed history.</p>':'')+
+    '<p class="overview-note">Distinct native submissions are deduplicated by recorded identity and task; categories use explicit current task kind. Approved Done requires recorded native submission followed by approval and current Done status. Historical transitions are separate, not verified approvals.</p>';
+  const workerRows=arr(w.items);
+  const workerContent='<div class="detail-tags">'+['active','stale','idle','offline'].map(k=>badge(k+' '+overviewCount(w.by_status?.[k]),k==='active'?'ready':k==='stale'?'blocked':'')).join('')+'</div>'+
+    (workerRows.length?'<div class="overview-workers">'+workerRows.map(row=>'<article><div><strong>'+h(row.label)+'</strong> '+badge(row.status,row.status==='active'?'ready':row.status==='stale'?'blocked':'')+'<small>Actor '+h(String(row.key||'').slice(-6))+(row.last_seen?' · Last seen '+h(ago(row.last_seen)):'')+'</small></div><div>'+[...arr(row.active),...arr(row.stale)].map(task=>'<button type="button" class="detail-link" data-task="'+h(task.task_id)+'">'+h(task.task_id)+' · '+h(task.title)+'</button><small>'+h(task.expires_at?'Lease '+leaseText(task.expires_at):'No expiry recorded')+'</small>').join('')+(row.active_count||row.stale_count?'':'<span class="muted">No current lease</span>')+'</div></article>').join('')+'</div>':'<p class="overview-empty">No recorded workers yet.</p>')+
+    (overviewCount(w.count)>workerRows.length?'<p class="muted">Showing '+workerRows.length+' of '+overviewCount(w.count)+' workers.</p>':'')+'<p class="overview-note">Idle means seen within 15 minutes without current work; offline means older presence; stale means the lease expired. The board does not verify a provider process is running.</p>';
+  const columns=[['submitted','Submitted'],['approved','Approved'],['rework','Rework']];
+  const buckets=arr(f.buckets),maximum=Math.max(1,...buckets.flatMap(r=>columns.map(([k])=>overviewCount(r[k]))));
+  const flowContent='<div class="overview-flow-legend">'+columns.map(([k,label])=>'<span class="'+k+'">'+h(label)+'</span>').join('')+'</div><div class="overview-flow" aria-label="Delivery actions over six rolling hours">'+buckets.map(r=>'<article><span>'+h(new Date(r.start).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}))+'</span><div>'+columns.map(([k,label])=>'<div class="overview-flow-bar '+k+'"><meter min="0" max="'+maximum+'" value="'+overviewCount(r[k])+'" aria-label="'+h(label)+' '+overviewCount(r[k])+'"></meter><strong>'+overviewCount(r[k])+'</strong></div>').join('')+'</div><small>Legacy: '+overviewCount(r.legacy_playtest)+' playtest · '+overviewCount(r.legacy_done)+' done · '+overviewCount(r.legacy_rework)+' rework · Gates: '+overviewCount(r.gate_approved)+' approved / '+overviewCount(r.gate_rework)+' rework</small></article>').join('')+'</div><p class="overview-note">Six consecutive 60-minute windows ending at the snapshot time, shown in your local timezone. Counts are recorded actions, not unique cards; legacy transitions stay separate.'+(f.invalid_time?' '+overviewCount(f.invalid_time)+' events had unrecognized timestamps and are excluded from time buckets.':'')+'</p>';
+  const providers=arr(q.providers);
+  const consultationContent=(providers.length?'<div class="overview-table-wrap"><table class="overview-table"><thead><tr><th>Provider</th><th>Batches</th><th>Successful</th><th>Truncated</th><th>Failed</th></tr></thead><tbody>'+providers.map(p=>'<tr><td><strong>'+h(p.provider)+'</strong></td><td>'+overviewCount(p.batches)+'</td><td>'+overviewCount(p.successful)+'</td><td>'+overviewCount(p.truncated)+'</td><td>'+overviewCount(p.failed)+'</td></tr>').join('')+'</tbody></table></div>':'<p class="overview-empty">No explicit consultation batches have been recorded in this project.</p>')+
+   '<p class="overview-note">Owner-recorded outcomes only; not automatically verified provider usage, billing or quota. Total '+overviewCount(q.batches)+' batches, '+overviewCount(q.successful)+' successful, '+overviewCount(q.truncated)+' truncated, '+overviewCount(q.failed)+' failed across '+overviewCount(q.provider_count)+' providers. '+(overviewCount(q.provider_count)>providers.length?'Showing top '+providers.length+' providers. ':'')+overviewCount(q.legacy_unclassified_receipts)+' historical run receipts have no structured consultation outcomes and are not counted.</p>';
+  const recent=arr(q.recent);
+  const recentBatches=recent.length?'<details class="overview-batches"><summary>Recent documented batches ('+recent.length+')</summary><div class="overview-workers">'+recent.map(row=>'<article><div><strong>'+h(row.provider)+' · '+h(row.task_id)+'</strong><small>'+h(formatDate(row.at))+' · '+overviewCount(row.successful)+' successful / '+overviewCount(row.truncated)+' truncated / '+overviewCount(row.failed)+' failed</small><p>'+h(row.source)+'</p></div>'+button('Open task','data-task="'+h(row.task_id)+'"')+'</article>').join('')+'</div></details>':'';
+  const items=arr(o.progress);
+  const progressContent=items.length?'<div class="overview-progress">'+items.map(p=>{const url=p.kind==='link'?overviewLink(p.reference):null;return '<article class="overview-evidence-card" '+(p.kind==='attachment'?'data-overview-media="'+h(p.reference)+'" data-overview-task="'+h(p.task_id)+'"':'')+'><div class="overview-evidence-visual">'+(p.kind==='attachment'?'<span>Image evidence</span><div class="overview-media-preview" aria-live="polite"></div>':'<span>Recorded evidence link</span>')+'</div><div class="overview-evidence-body"><strong>'+h(p.caption)+'</strong><small>'+h(p.task_id)+' · Pinned '+h(ago(p.at))+'</small><div class="action-row">'+button('Open task','data-task="'+h(p.task_id)+'"')+(url?'<a class="button" href="'+h(url)+'" target="_blank" rel="noopener noreferrer">Open evidence</a>':'')+(o.can_manage&&!updateLocked()?button('Unpin','data-overview="unpin" data-id="'+h(p.id)+'"','button subtle'):'')+'</div></div></article>'}).join('')+'</div>':'<p class="overview-empty">No progress evidence selected yet. Owners can pin actual task evidence links or private image attachments. No external images are loaded automatically.</p>';
+  const suggestions=arr(o.suggested_images);
+  const suggestedContent=suggestions.length?'<h3 class="overview-suggestions-title">Available historical images</h3><p class="overview-note">Recent image evidence attached to Done cards. Not automatically curated, and not a claim of reviewed approval.</p><div class="overview-progress">'+suggestions.map(p=>'<article class="overview-evidence-card" data-overview-media="'+h(p.reference)+'" data-overview-task="'+h(p.task_id)+'"><div class="overview-evidence-visual"><span>Historical image</span><div class="overview-media-preview" aria-live="polite"></div></div><div class="overview-evidence-body"><strong>'+h(p.caption)+'</strong><small>'+h(p.task_id)+'</small><div class="action-row">'+button('Open task','data-task="'+h(p.task_id)+'"')+(o.can_manage&&!updateLocked()?button('Pin image','data-overview="pin-suggestion" data-id="'+h(p.reference)+'" data-task-id="'+h(p.task_id)+'"'):'')+'</div></div></article>').join('')+'</div>':'';
+  return head+'<p class="overview-snapshot">Verified snapshot · '+h(formatDate(o.as_of))+'</p>'+cards+
+    '<div class="overview-layout">'+overviewPanel('Agent contributions','Distinct recorded work and final accepted delivery.',contributions)+overviewPanel("Who’s working",'Record of current leases and historical worker presence.',workerContent,button('Agents','data-view-link="agents"'))+
+    overviewPanel('Delivery flow','Last six hours of confirmed actions, not inferred productivity.',flowContent)+overviewPanel('Recorded consultations','Explicit non-worker consultation batch outcomes.',consultationContent+recentBatches,o.can_manage&&!updateLocked()?button('Record batch','data-overview="consultation"'):'')+
+    overviewPanel('Progress pictures and evidence','Owner-selected existing project evidence; no automatic external requests.',progressContent+suggestedContent,o.can_manage&&!updateLocked()?button('Pin evidence link','data-overview="pin"'):'')+'</div>'
+}
+function overviewModal(type,item=null){
+  if(!canManage()||updateLocked()||!state.project)return;
+  const scope=currentScope(),base='data-project="'+h(scope.project)+'"';
+  if(type==='consultation')setModal(modalHeader('Record actual consultation batch')+'<div class="modal-content"><p>Record observed outcomes from an existing external consultation. This does not launch a provider, claim a task or infer costs. Use the same batch ID for an uncertain retry.</p><form data-form="overview-consultation" '+base+'>'+field('id','Stable batch ID',actionKey(),{required:true,max:96})+field('task_id','Existing task ID','',{required:true,max:20})+field('provider','Provider label','',{required:true,max:32,placeholder:'gemini, qwen, or other actual label'})+field('successful','Successful outcomes','0',{required:true,type:'number'})+field('truncated','Truncated outcomes','0',{required:true,type:'number'})+field('failed','Failed outcomes','0',{required:true,type:'number'})+field('source','Evidence source (nonsecret summary)','',{required:true,max:160})+'<label class="wf-ref"><input type="checkbox" required name="confirm" value="yes"> I inspected the actual batch results and these counts are accurate.</label>'+dialogError()+formButtons('Record batch')+'</form></div>');
+  else if(type==='pin')setModal(modalHeader('Pin existing task evidence')+'<div class="modal-content"><p>Use an exact HTTPS link already stored in task review evidence. It opens only when clicked; the board never fetches it automatically. No tokens, query parameters or local addresses.</p><form data-form="overview-pin" '+base+'>'+field('id','Stable pin ID',actionKey(),{required:true,max:96})+field('task_id','Existing task ID','',{required:true,max:20})+field('reference','Exact recorded HTTPS link','',{required:true,max:1500})+field('caption','Caption','',{required:true,max:140})+dialogError()+formButtons('Pin evidence')+'</form></div>');
+  else if(type==='attachment'&&item)setModal(modalHeader('Pin existing image evidence')+'<div class="modal-content"><p>Only the selected existing project image is pinned. The original remains private and unchanged.</p><form data-form="overview-attachment" '+base+' data-task="'+h(item.task_id)+'" data-reference="'+h(item.reference)+'">'+field('id','Stable pin ID',actionKey(),{required:true,max:96})+field('caption','Caption','',{required:true,max:140})+dialogError()+formButtons('Pin image')+'</form></div>');
+  else if(type==='unpin'&&item)setModal(modalHeader('Unpin progress evidence')+'<div class="modal-content"><p>This removes the overview pin only, not the underlying evidence or task.</p><form data-form="overview-unpin" '+base+' data-id="'+h(item.id)+'">'+dialogError()+formButtons('Unpin evidence')+'</form></div>');
+}
+async function overviewAction(b){
+  const cmd=b.dataset.overview;
+  if(cmd==='refresh'){await overviewFetch();if(state.view==='overview')render();return}
+  if(!canManage()||updateLocked())throw Error('Project owner access required.');
+  if(cmd==='unpin'){const item=arr(overviewCurrent()?.progress).find(p=>p.id===b.dataset.id);if(item)overviewModal(cmd,item)}
+  else if(cmd==='pin-suggestion'){const item=arr(overviewCurrent()?.suggested_images).find(p=>p.reference===b.dataset.id&&p.task_id===b.dataset.taskId);if(item)overviewModal('attachment',item)}
+  else overviewModal(cmd)
+}
+async function overviewSubmit(form,type,data){
+  const scope=currentScope(),epoch=modalEpoch;
+  if(!canManage()||updateLocked()||form.dataset.project!==scope.project)throw Error('Project or permissions changed.');
+  let path,body,method='POST';
+  if(type==='overview-consultation'){
+    if(data.confirm!=='yes')throw Error('Confirm the actual recorded outcomes.');
+    const counts=['successful','truncated','failed'].map(k=>{if(!/^\d{1,4}$/.test(data[k]||''))throw Error('Enter whole outcome counts.');return Number(data[k])});
+    path='/consultations';body={id:data.id,task_id:data.task_id,provider:String(data.provider||'').trim().toLowerCase(),successful:counts[0],truncated:counts[1],failed:counts[2],source:data.source}
+  }else if(type==='overview-pin'||type==='overview-attachment'){
+    const attachment=type==='overview-attachment';
+    path='/progress';body={id:data.id,task_id:attachment?form.dataset.task:data.task_id,kind:attachment?'attachment':'link',reference:attachment?form.dataset.reference:data.reference,caption:data.caption}
+  }else if(type==='overview-unpin'){path='/progress/'+encodeURIComponent(form.dataset.id);method='DELETE';body={}}
+  else throw Error('Unsupported overview action.');
+  await api(projectPath('/overview'+path),method,body);
+  if(!sameScope(scope)||epoch!==modalEpoch)return;
+  closeModal();await overviewFetch();if(state.view==='overview')render();notify(type==='overview-consultation'?'Consultation batch recorded':type==='overview-unpin'?'Evidence unpinned':'Evidence pinned');
+}
+
 function render(){
   renderNav();
   const view=$('#view'),setupDetails=new Set(Array.from(view.querySelectorAll('details[data-setup-detail][open]'),el=>el.dataset.setupDetail));view.setAttribute('aria-busy',String(state.loading));view.innerHTML='';
@@ -383,7 +473,7 @@ function render(){
   if(state.error){view.innerHTML=heading('Operations',views[state.view],'Your workspace could not be loaded.')+empty('Unable to connect',state.error,button('Retry','data-action="retry"','button primary'),true);return}
   if(!state.me){view.innerHTML=heading('Operations','Welcome to Workboard','Sign in to manage your agent workspace.')+empty('Connect your workspace','Enter your admin or project token, or initialize a new self-hosted board.',button('Connect','data-action="login"','button primary'));return}
   if(!state.project&&!['setup','settings','member'].includes(state.view)){view.innerHTML='<div id="update-slot">'+versionStatus()+'</div>'+heading('Workspace','Create your first project','Projects keep agents, tasks and work history isolated.')+empty('No projects loaded',updateLocked()?'Project changes and data refresh are paused until the update completes.':canManage()?'Create a project to start coordinating your agents.':'Ask an administrator to grant access to a project.',isAdmin()&&!updateLocked()?button('Create project','data-action="new-project"','button primary'):'');return}
-  const map={board:renderBoard,review:renderReview,workflows:renderWorkflows,oversight:renderOversight,agents:renderAgents,activity:renderActivity,setup:()=>renderSetup(setupDetails),member:()=>renderMember(setupDetails),settings:()=>renderSettings(setupDetails)};
+  const map={overview:renderOverview,board:renderBoard,review:renderReview,workflows:renderWorkflows,oversight:renderOversight,agents:renderAgents,activity:renderActivity,setup:()=>renderSetup(setupDetails),member:()=>renderMember(setupDetails),settings:()=>renderSettings(setupDetails)};
   view.innerHTML='<div id="update-slot">'+versionStatus()+'</div>'+map[state.view]();
 }
 function renderStats(){
@@ -988,6 +1078,7 @@ async function refreshSupplement(){
   if(!state.me||updateLocked())return;
   const project=state.project,view=state.view,scope=currentScope();
   try{
+    if(view==='overview'&&project)await overviewFetch();
     if(view==='workflows'&&project)await wfFetch();
     if(view==='oversight'&&project)await ovFetch();
     if(view==='agents'&&project){const res=await api(projectPath('/workers'));if(sameScope(scope)&&state.view===view)state.workers=arr(res.workers)}
@@ -1047,9 +1138,15 @@ async function refresh({initial=false,force=false}={}){
     writeStore('workboard.project',state.project);
     if(state.project){
       const current=state.project;
-      const [rows,stats,routing]=await Promise.all([loadTaskPages(current),api(projectPath('/stats')),fetchRouting(current)]);
-      if(epoch!==loadEpoch||state.project!==current)return;
-      state.tasks=rows.tasks;state.taskTotal=rows.total;state.partial=rows.partial;state.stats=stats;state.routing=routing;
+      if(state.view==='overview'){
+        // Overview's own query-only endpoint must see expired leases before
+        // the ordinary queue GETs can reap them. Load queue data on navigation.
+        state.tasks=[];state.taskTotal=0;state.partial=false;state.stats={};state.routing=null;
+      }else{
+        const [rows,stats,routing]=await Promise.all([loadTaskPages(current),api(projectPath('/stats')),fetchRouting(current)]);
+        if(epoch!==loadEpoch||state.project!==current)return;
+        state.tasks=rows.tasks;state.taskTotal=rows.total;state.partial=rows.partial;state.stats=stats;state.routing=routing;
+      }
     }else{state.tasks=[];state.taskTotal=0;state.partial=false;state.stats={};state.routing=null}
     if(old!==state.project){state.events=[];state.workers=[];state.memberData=null}
     state.loading=false;state.error='';state.last=new Date().toISOString();setConnected(true);render();
@@ -1078,7 +1175,7 @@ async function checkUpdate(manual=true){
   catch(e){if(!sameScope(scope))return;state.version={...state.version,check_status:'error',update_available:false};render();if($('#modal').open&&$('#modal-heading')?.textContent==='Workboard updates')versionModal();if(manual)notify('Update check failed. No update was installed.',true)}
   finally{buttons.forEach(b=>{b.disabled=false;b.textContent='Check GitHub now'})}
 }
-function clearSensitiveState(){wfReset();wfPreview=null;resetCollab();ovReset();ovNoticeReset();drawerTask=null;resetUpdatePolling();state.update={managed:false,can_install:false,state:'idle'};state.updateOffline=false;state.updateVerified=false;state.rollbackVerified=false;state.maintenancePending=false;state.updatePollExpired=false;state.updateNoticeDismissed=false;state.updateUnknownSince=0;state.updateRequestedVersion='';state.updateSubmitting=false;copyValues.clear();writeStore('workboard.project','');state.me=null;state.session=null;state.projects=[];state.tasks=[];state.events=[];state.workers=[];state.tokens=[];state.routing=null;state.profile=null;state.memberData=null;state.project='';state.selected='';state.stats={};state.version={};state.taskTotal=0;state.partial=false;state.last='';drawerEpoch++;if($('#task-drawer').open)$('#task-drawer').close();modalEpoch++;mintAttempt++;mintBusy=false;if($('#modal').open)$('#modal').close();$('#drawer-body').innerHTML='';$('#modal-body').innerHTML=''}
+function clearSensitiveState(){overviewReset();wfReset();wfPreview=null;resetCollab();ovReset();ovNoticeReset();drawerTask=null;resetUpdatePolling();state.update={managed:false,can_install:false,state:'idle'};state.updateOffline=false;state.updateVerified=false;state.rollbackVerified=false;state.maintenancePending=false;state.updatePollExpired=false;state.updateNoticeDismissed=false;state.updateUnknownSince=0;state.updateRequestedVersion='';state.updateSubmitting=false;copyValues.clear();writeStore('workboard.project','');state.me=null;state.session=null;state.projects=[];state.tasks=[];state.events=[];state.workers=[];state.tokens=[];state.routing=null;state.profile=null;state.memberData=null;state.project='';state.selected='';state.stats={};state.version={};state.taskTotal=0;state.partial=false;state.last='';drawerEpoch++;if($('#task-drawer').open)$('#task-drawer').close();modalEpoch++;mintAttempt++;mintBusy=false;if($('#modal').open)$('#modal').close();$('#drawer-body').innerHTML='';$('#modal-body').innerHTML=''}
 async function signout(){
   if(!state.me||authBusy||renewBusy||updateLocked()){if(state.me)notify('Account changes are paused. Try again when the current request or update finishes.',true);return}
   // Sign-out can invalidate a pending one-time token issuance; no late
@@ -1102,6 +1199,7 @@ async function handleSubmit(form){
   if(btn)btn.disabled=true;if(err)err.hidden=true;
   const data=Object.fromEntries(new FormData(form).entries()),type=form.dataset.form,id=form.dataset.id;
   try{
+    if(type?.startsWith('overview-')){await overviewSubmit(form,type,data);return}
     if(type?.startsWith('ov-')){await ovSubmit(form,type,data);return}
     if(type==='chat-post'){await chatPost(form,data);return}
     if(type?.startsWith('wf-')){await wfSubmit(form,type,data);return}
@@ -1303,12 +1401,22 @@ document.addEventListener('click',async e=>{
   const graph=e.target.closest('[data-wf-graph]');if(graph){if(graph.dataset.wfGraph==='task')void openTask(graph.dataset.taskId);else if(wfManage())wfStepModal(graph.dataset.key);return}
   const b=e.target.closest('button');
   if(!b||b.disabled||authBusy)return;
+  if(b.dataset.overview){b.disabled=true;try{await overviewAction(b)}catch(e){notify(e.message,true)}finally{b.disabled=false}return}
   if(b.dataset.ov){b.disabled=true;try{await ovClick(b)}catch(e){notify(e.message,true)}finally{b.disabled=false}return}
     if(b.dataset.chat){b.disabled=true;try{if(b.dataset.chat.startsWith('feed-'))await feedAction(b.dataset.chat);else await chatClick(b)}catch(e){notify(e.message,true)}finally{b.disabled=false}return}
     if(b.dataset.wf){b.disabled=true;try{await wfAction(b)}catch(e){notify(e.message,true)}finally{b.disabled=false}return}
     if(b.hasAttribute('data-view')){setView(b.dataset.view);return}
   if(b.hasAttribute('data-view-link')){if($('#modal').open){closeModal();if($('#modal').open)return}setView(b.dataset.viewLink);return}
-  if(b.dataset.task){if($('#modal').open){closeModal();if($('#modal').open)return}void openTask(b.dataset.task);return}
+  if(b.dataset.task){if($('#modal').open){closeModal();if($('#modal').open)return}
+    const id=b.dataset.task,scope=currentScope();
+    if(state.view==='overview'){
+      // The Overview deliberately has no eager queue GET. Enter the ordinary
+      // queue before using its task inspector and actionable cached controls.
+      state.view='board';history.replaceState(null,'','#board');render();
+      await refresh({force:true});
+      if(!sameScope(scope)||state.view!=='board'||state.error)return;
+    }
+    void openTask(id);return}
   if(b.dataset.copy){void clipboard(b.dataset.copy);return}
   if(b.dataset.settingsJump){const target=document.getElementById(b.dataset.settingsJump);if(target){target.scrollIntoView({block:'start'});target.querySelector('h2')?.focus({preventScroll:true})}return}
   if(b.dataset.mode){state.mode=b.dataset.mode;setPref('workboard.mode',state.mode);render();return}
@@ -1367,7 +1475,7 @@ document.addEventListener('change',e=>{
   if(e.target.name==='mode'&&e.target.closest('form[data-form=runner-sharing]'))syncSharingForm(e.target.form);
   if(e.target.name==='mode'&&e.target.closest('form[data-form$=routing],form[data-form=new-task]'))syncRouteForm(e.target.form);
   switch(e.target.id){
-    case 'project-select':if(updateLocked()||mintBusy||authBusy||renewBusy){renderNav();break}closeModal();sessionEpoch++;state.project=e.target.value;writeStore('workboard.project',state.project);state.query='';state.priority='';state.status='';state.tasks=[];state.stats={};state.events=[];state.workers=[];state.routing=null;state.memberData=null;wfReset();wfPreview=null;resetCollab();ovReset();ovNoticeReset();if($('#task-drawer').open)$('#task-drawer').close();void refresh({initial:true});break;
+    case 'project-select':if(updateLocked()||mintBusy||authBusy||renewBusy){renderNav();break}closeModal();sessionEpoch++;state.project=e.target.value;writeStore('workboard.project',state.project);state.query='';state.priority='';state.status='';state.tasks=[];state.stats={};state.events=[];state.workers=[];state.routing=null;state.memberData=null;overviewReset();wfReset();wfPreview=null;resetCollab();ovReset();ovNoticeReset();if($('#task-drawer').open)$('#task-drawer').close();void refresh({initial:true});break;
     case 'priority-filter':state.priority=e.target.value;render();break;
     case 'status-filter':state.status=e.target.value;render();break;
     case 'auto-update':setPref('workboard.autoUpdate',e.target.checked?'yes':'no');notify(e.target.checked?'Daily release checks enabled':'Daily release checks disabled');break;

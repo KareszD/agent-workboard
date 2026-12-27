@@ -59,7 +59,8 @@ EVENT_TYPES={
  "workflow_template_published","workflow_started","workflow_held","workflow_resumed",
  "workflow_step_reopened","workflow_gate_rework","workflow_gate_approved","task_message_posted",
  # v0.3/next modules may add additional specific event types after review.
- "runner_sharing_changed","runner_sharing_consent","task_requester_adopted"
+ "runner_sharing_changed","runner_sharing_consent","task_requester_adopted",
+ "consultation_recorded","overview_evidence_pinned","overview_evidence_unpinned"
 }
 
 

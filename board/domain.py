@@ -350,6 +350,8 @@ class Board:
             c.executescript(CHAT_SCHEMA)
             c.executescript(oversight.SCHEMA)
             c.executescript(github_events.SCHEMA)
+            from .overview import SCHEMA as OVERVIEW_SCHEMA
+            c.executescript(OVERVIEW_SCHEMA)
         finally:
             if self._anchor is None:
                 c.close()
@@ -1877,6 +1879,26 @@ class Board:
                 self._project(c, project_id)
                 principal = self._fresh_member_principal(c,principal)
                 return self._registry_mutation(c, project_id, method, tail, body, principal, time.time())
+        if tail and tail[0] == "overview":
+            from . import overview
+            if method == "GET":
+                if tail != ["overview"] or query:
+                    raise BoardError(404, "Overview route not found")
+                c = self._connect()
+                try:
+                    c.execute("PRAGMA query_only=ON")
+                    c.execute("BEGIN")
+                    self._project(c, project_id)
+                    principal = self._fresh_member_principal(c, principal)
+                    self._scope(principal, project_id)
+                    return overview.summary(self, c, project_id, principal, time.time())
+                finally:
+                    c.close()
+            with self._tx() as c:
+                self._project(c, project_id)
+                principal = self._fresh_member_principal(c, principal)
+                self._scope(principal, project_id)
+                return overview.mutation(self, c, project_id, tail[1:], method, query, body, principal, time.time())
         if tail and tail[0] == "oversight":
             if method == "GET":
                 c = self._connect()

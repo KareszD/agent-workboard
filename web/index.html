@@ -25,7 +25,8 @@
       <div class="nav-group">
         <p class="micro-label">Workspace</p>
         <nav class="navigation" aria-label="Main views">
-          <button type="button" data-view="board" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" fill="none"/><path d="M9 4v16m6-16v16" fill="none"/></svg> Work queue <span id="nav-count" class="nav-count"></span></button>
+          <button type="button" data-view="overview" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1" fill="none"/><rect x="13" y="3" width="8" height="8" rx="1" fill="none"/><rect x="3" y="13" width="8" height="8" rx="1" fill="none"/><rect x="13" y="13" width="8" height="8" rx="1" fill="none"/></svg> Overview</button>
+          <button type="button" data-view="board"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" fill="none"/><path d="M9 4v16m6-16v16" fill="none"/></svg> Work queue <span id="nav-count" class="nav-count"></span></button>
           <button type="button" data-view="review"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 3h8v3h3v15H5V6h3z" fill="none"/><path d="m8 13 3 3 5-6" fill="none"/></svg> Review inbox <span id="review-count" class="nav-count"></span></button>
           <button type="button" data-view="workflows"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="9" width="5" height="6" rx="1" fill="none"/><rect x="16" y="3" width="5" height="6" rx="1" fill="none"/><rect x="16" y="15" width="5" height="6" rx="1" fill="none"/><path d="M8 12h4V6h4m-4 6v6h4" fill="none"/></svg> Workflows</button>
           <button type="button" data-view="oversight"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" fill="none"/><path d="M6 15h3l3-7 3 6h3" fill="none"/></svg> Oversight <span class="ov-notify-dot" id="oversight-unread" hidden></span></button>
@@ -52,7 +53,7 @@
     </aside>
     <main class="main" id="main">
       <header class="topbar">
-        <div class="breadcrumbs"><span id="workspace-name">Workspace</span><span aria-hidden="true">/</span><strong id="breadcrumb-view">Work queue</strong></div>
+        <div class="breadcrumbs"><span id="workspace-name">Workspace</span><span aria-hidden="true">/</span><strong id="breadcrumb-view">Overview</strong></div>
         <div class="top-actions">
           <span class="update-label" id="last-update">Connecting</span>
           <button class="icon-btn" id="refresh" type="button" aria-label="Refresh" title="Refresh"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 7m2-13v6h-6" fill="none"/></svg></button>
@@ -61,7 +62,7 @@
         </div>
       </header>
       <div id="view" class="content" aria-busy="true">
-        <section class="page-heading"><div><p class="eyebrow"><span class="pulse-dot"></span> Operations</p><h1>Work queue</h1><p class="description">Loading your workspace…</p></div></section>
+        <section class="page-heading"><div><p class="eyebrow"><span class="pulse-dot"></span> Operations</p><h1>Overview</h1><p class="description">Loading your workspace…</p></div></section>
         <div class="stats-grid skeleton-grid" aria-hidden="true"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
         <div class="panel loading-panel" role="status">Connecting to Workboard…</div>
       </div>

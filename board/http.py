@@ -801,7 +801,9 @@ class Handler(BaseHTTPRequestHandler):
         # Do not create a second generic request fence that could get stuck
         # on a lost response after the message committed.
         task_message = method == "POST" and len(parts) == 5 and parts[0] == "projects" and parts[2] == "tasks" and parts[4] == "messages"
-        key = keys[0] if keys and not runner_report and not oversight_report and not auth_control and not workflow_preview and not task_message and method in {"POST", "PATCH", "DELETE"} and parts[:1] == ["projects"] else None
+        # Overview mutations have their own bounded, project-scoped record IDs.
+        overview_route = len(parts)>=3 and parts[0]=="projects" and parts[2]=="overview"
+        key = keys[0] if keys and not runner_report and not oversight_report and not auth_control and not workflow_preview and not task_message and not overview_route and method in {"POST", "PATCH", "DELETE"} and parts[:1] == ["projects"] else None
         agent_action = method == "POST" and len(parts) == 4 and parts[0] == "projects" and parts[2:] in (
             ["agent", "claim"], ["agent", "renew"],
         )

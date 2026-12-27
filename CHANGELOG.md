@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.3
+
+- Add an original project Overview landing page with current status, distinct
+  recorded agent/task submissions, verified final approvals, worker leases,
+  six-hour local-time delivery actions and legacy transition separation.
+- Add explicit owner-recorded consultation batches and curated task evidence.
+  Imported unstructured receipts are not inferred provider usage. External
+  links never auto-fetch; optional existing image adapters preserve scoped access.
+- Two additive empty tables; no existing task, credential, session or provider
+  activation changes. Overview queries are bounded, read-only and fail closed.
+
 ## 0.5.2
 
 - Prevent rare credential issuance collisions with reserved Workboard marker

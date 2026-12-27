@@ -351,6 +351,8 @@ class Handler(BaseHTTPRequestHandler):
     def static(self, parts: list[str]):
         if self.command not in {"GET", "HEAD"}:
             raise AuthError(405, "method not allowed")
+        if parts in (["oauth.html"],["oauth.js"]):
+            raise AuthError(404,"Not found")
         base = self.server.web_dir
         target = (base.joinpath(*(parts or ["index.html"]))).resolve()
         if (not target.is_relative_to(base) or any(p.startswith(".") for p in parts)
@@ -646,6 +648,7 @@ class Handler(BaseHTTPRequestHandler):
                 "maintenance": gate.is_frozen(),
                 "quiesced": qid is not None,
                 "quiesce_id": qid,
+                "hosted_mcp": ({"resource":self.server.hosted_mcp.resource,"project":self.server.hosted_mcp.only_project} if self.server.hosted_mcp is not None else None),
             })
         if parts == ["setup"] and method == "POST":
             gate.assert_admission(method, parts)
@@ -753,8 +756,10 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self):
         try:
             parts, query = self.parse_target()
-            if self.server.hosted_mcp is not None and (parts[:1] == [".well-known"] or
+            if (parts[:1] == [".well-known"] or
                     parts[:3] in (["api", "v1", "oauth"], ["api", "v1", "mcp"])):
+                if self.server.hosted_mcp is None:
+                    raise AuthError(404,"Not found")
                 return self.server.hosted_mcp.handle(self, parts, query)
             if parts == ["health"]:
                 return self.handle_api(parts, query)

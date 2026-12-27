@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Workboard connector consent</title><link rel="stylesheet" href="/styles.css"><script defer src="/oauth.js"></script></head>
-<body><main id="oauth-root"><h1>Connect to Workboard</h1>
+<title>Workboard connector consent</title><link rel="stylesheet" href="__BOARD_PREFIX__/api/v1/oauth/assets/styles.css"><script defer src="__BOARD_PREFIX__/api/v1/oauth/assets/oauth.js"></script></head>
+<body><main id="oauth-root" data-api-base="__BOARD_PREFIX__/api/v1/"><h1>Connect to Workboard</h1>
 <p id="message" role="status">Checking your current member session...</p>
 <form id="login" hidden><label for="credential">Project-scoped member access token</label>
 <input id="credential" type="password" autocomplete="off" required><button type="submit">Sign in</button></form>
 <section id="consent" hidden><h2>Review permissions</h2><dl><dt>Client</dt><dd id="client"></dd><dt>Project</dt><dd id="project"></dd><dt>Resource</dt><dd id="resource"></dd><dt>Permissions</dt><dd id="scopes"></dd></dl>
 <p>This connection cannot launch agents, manage runners or access computers. Approve only the exact permissions shown.</p>
 <button id="approve" type="button">Allow connection</button><button id="deny" type="button">Deny</button></section>
-<section id="connections" hidden><h2>Connected clients</h2><ul id="grants"></ul></section><p><a href="/api/v1/oauth/connections">Manage connections</a> | <a href="/">Return to Workboard</a></p></main></body></html>
+<section id="connections" hidden><h2>Connected clients</h2><ul id="grants"></ul></section><p><a href="__BOARD_PREFIX__/api/v1/oauth/connections">Manage connections</a> | <a href="__BOARD_HOME__">Return to Workboard</a></p></main></body></html>

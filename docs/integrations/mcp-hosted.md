@@ -107,3 +107,60 @@ Official references:
 - https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
 - https://developers.openai.com/plugins/build/auth
 - https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt
+
+## Reverse-proxy path prefixes (optional)
+
+For an installation exposing Workboard below a fixed path prefix, set the
+trusted server config, not an incoming HTTP header:
+```text
+BOARD_MCP_PUBLIC_PREFIX=/board-new
+BOARD_MCP_BOARD_HOME_PATH=/board/games/demo/
+BOARD_MCP_PROJECT=demo
+```
+The last setting is optional in standalone multi-project deployments and
+recommended for a single-project public gateway. A scoped human member
+of another project cannot authorize this connector. The origin remains
+the HTTPS scheme and authority, with no trailing slash; prefix is a
+canonical slash-separated path, with no trailing slash, percent escapes,
+dot segments or query. The return-home path is a canonical same-origin
+absolute path ending in slash. Neither Host forwarding headers nor
+X-Forwarded-Prefix can change the issuer, audience or links.
+
+For example with public origin https://board.example.invalid:
+- MCP resource: https://board.example.invalid/board-new/api/v1/mcp
+- OAuth issuer: https://board.example.invalid/board-new
+- Protected resource metadata:
+  https://board.example.invalid/.well-known/oauth-protected-resource/board-new/api/v1/mcp
+- Authorization server metadata:
+  https://board.example.invalid/.well-known/oauth-authorization-server/board-new
+- Token endpoint: https://board.example.invalid/board-new/api/v1/oauth/token
+- Member grants: https://board.example.invalid/board-new/api/v1/oauth/connections
+
+This is the RFC 9728 path-qualified resource metadata and RFC 8414
+path-qualified issuer metadata layout, not /board-new/.well-known aliases.
+The reverse proxy must strip the configured prefix on the canonical
+/api/v1/ routes before passing them to the loopback stock server; forward
+the two exact root well-known metadata paths unchanged. Translate only
+the exact reviewed Workboard session cookie Path=/api/v1/ to the private
+canonical prefix (never Domain or a wider root path). No OAuth token
+or session cookie may be forwarded to another application, archive
+or legacy authentication surface. Forward standard MCP request metadata
+and response MCP-Session-Id only on the exact MCP route. The consent
+page uses the trusted prefixed API/asset paths and the existing signed-in
+member cookie. Standalone root-path configuration remains unchanged.
+
+The old immutable managed supervisor may intentionally strip new
+BOARD_MCP_* settings from child processes. In that case the source can
+upgrade normally with the hosted feature disabled, but enabling it
+requires an independently reviewed, manual supervisor/service
+configuration and restart (or a new reviewed controller supporting those
+explicit settings). Do not rely on a UI toggle or merely adding variables
+to the board's shell environment. Confirm the runtime health advertises
+the exact configured hosted resource/project before any public proxy route
+is admitted. Do not enable public hosting without explicit owner approval,
+reviewed TLS/proxy configuration, exact preregistered client/redirect and
+verified supported connector-account setup.
+
+Tests: `python -m unittest discover -s tests -p test_mcp_prefix.py -v`.
+RFC references: https://www.rfc-editor.org/rfc/rfc8414 and
+https://www.rfc-editor.org/rfc/rfc9728.

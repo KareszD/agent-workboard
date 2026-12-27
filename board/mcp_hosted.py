@@ -9,6 +9,7 @@ import re
 import threading
 import time
 from pathlib import Path
+from html import escape
 from urllib.parse import parse_qs, urlsplit
 
 from . import mcp
@@ -27,6 +28,16 @@ def startup(server, address, db):
         raise ValueError("Hosted MCP requires exact HTTPS BOARD_BROWSER_ORIGIN and loopback backend")
     from .http import browser_origin_parts
     browser_origin_parts(origin)
+    prefix=os.environ.get("BOARD_MCP_PUBLIC_PREFIX","")
+    if prefix and not re.fullmatch(r"(?:/[A-Za-z0-9][A-Za-z0-9_-]{0,62}){1,4}",prefix):
+        raise ValueError("Invalid trusted hosted public prefix")
+    home=os.environ.get("BOARD_MCP_BOARD_HOME_PATH",prefix+"/")
+    if not re.fullmatch(r"/(?:[A-Za-z0-9][A-Za-z0-9_-]{0,99}/)*",home):
+        raise ValueError("Invalid trusted board home path")
+    only_project=os.environ.get("BOARD_MCP_PROJECT")
+    if only_project:
+        import boardctl
+        boardctl.identifier(only_project,"project")
     raw = json.loads(os.environ["BOARD_MCP_CLIENTS_JSON"])
     if not isinstance(raw, list) or not 1 <= len(raw) <= 16:
         raise ValueError("One to sixteen preregistered clients required")
@@ -35,16 +46,22 @@ def startup(server, address, db):
         if not isinstance(row, dict) or set(row) != {"client_id","redirect_uri","label","scopes"} or not isinstance(row["scopes"], list):
             raise ValueError("Invalid hosted client configuration")
         clients.append(Client(row["client_id"], row["redirect_uri"], row["label"], frozenset(row["scopes"])))
-    return Hosted(server, db, origin, clients)
+    return Hosted(server, db, origin, clients, prefix=prefix, home=home, only_project=only_project)
 
 
 class Hosted:
-    def __init__(self, server, db, origin, clients):
+    def __init__(self, server, db, origin, clients, *, prefix="",home="/",only_project=None):
         self.server = server
         self.origin = origin
-        self.resource = origin + "/api/v1/mcp"
-        self.metadata_url = origin + "/.well-known/oauth-protected-resource/api/v1/mcp"
-        self.store = GrantStore(db, issuer=origin, resource=self.resource, clients=clients,
+        self.prefix=prefix
+        self.home=home
+        self.only_project=only_project or None
+        self.public_base=origin+prefix
+        self.resource = self.public_base + "/api/v1/mcp"
+        self.resource_metadata_path="/.well-known/oauth-protected-resource"+prefix+"/api/v1/mcp"
+        self.issuer_metadata_path="/.well-known/oauth-authorization-server"+prefix
+        self.metadata_url = origin + self.resource_metadata_path
+        self.store = GrantStore(db, issuer=self.public_base, resource=self.resource, clients=clients,
                                 authorize=self.allowed)
         self.sessions = {}
         self.lock = threading.Lock()
@@ -55,6 +72,8 @@ class Hosted:
         self.session = HttpServer.session.__get__(self)
 
     def principal(self, p):
+        if self.only_project and p.project!=self.only_project:
+            raise AuthError(403,"Connector is restricted to its configured project")
         with self.server.auth.connect() as conn:
             row = conn.execute("SELECT * FROM auth_tokens WHERE id=?", (p.credential_id,)).fetchone()
             fresh = Auth.principal_for_row(conn, row, allow_runner=False)
@@ -72,9 +91,9 @@ class Hosted:
 
     def metadata(self):
         return {**self.store.metadata(),
-                "authorization_endpoint": self.origin + "/api/v1/oauth/authorize",
-                "token_endpoint": self.origin + "/api/v1/oauth/token",
-                "revocation_endpoint": self.origin + "/api/v1/oauth/revoke"}
+                "authorization_endpoint": self.public_base + "/api/v1/oauth/authorize",
+                "token_endpoint": self.public_base + "/api/v1/oauth/token",
+                "revocation_endpoint": self.public_base + "/api/v1/oauth/revoke"}
 
     def throttle(self):
         now = time.monotonic()
@@ -198,14 +217,19 @@ class Hosted:
                 body=self.json_body(h)
         with self.server.update.lock:
             self.server.update.assert_admission(h.command,parts[2:] if parts[:2]==["api","v1"] else parts)
-            if parts==[".well-known","oauth-protected-resource","api","v1","mcp"] and h.command=="GET" and not query:
+            if target.path==self.resource_metadata_path and h.command=="GET" and not query:
                 return self.response(h,200,self.store.protected_resource())
-            if parts==[".well-known","oauth-authorization-server"] and h.command=="GET" and not query:
+            if target.path==self.issuer_metadata_path and h.command=="GET" and not query:
                 return self.response(h,200,self.metadata())
             if parts==["api","v1","mcp"]:
                 if query:
                     raise AuthError(400,"MCP does not accept query credentials or arguments")
                 return self.rpc(h,body)
+            if parts[:4]==["api","v1","oauth","assets"] and len(parts)==5:
+                assets={"oauth.js":"text/javascript; charset=utf-8","styles.css":"text/css; charset=utf-8"}
+                if h.command not in ("GET","HEAD") or parts[4] not in assets:
+                    raise AuthError(404,"Unknown connector asset")
+                return self.response(h,200,(self.server.web_dir/parts[4]).read_bytes(),content_type=assets[parts[4]])
             if parts[:3]!=["api","v1","oauth"] or len(parts)!=4:
                 raise AuthError(404,"Route not found")
             action=parts[3]
@@ -220,7 +244,8 @@ class Hosted:
                 # The landing page obtains the existing Strict cookie from a
                 # same-origin fetch; never auto-consents on cross-site GET.
                 # All query fields are revalidated on authenticated begin.
-                return self.response(h,200,(self.server.web_dir/"oauth.html").read_bytes(),
+                html=(self.server.web_dir/"oauth.html").read_text(encoding="utf-8").replace("__BOARD_PREFIX__",escape(self.prefix,quote=True)).replace("__BOARD_HOME__",escape(self.home,quote=True))
+                return self.response(h,200,html.encode("utf-8"),
                                      content_type="text/html; charset=utf-8")
             if query:
                 raise AuthError(400,"OAuth endpoints do not accept query arguments")

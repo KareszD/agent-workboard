@@ -127,6 +127,15 @@ class OAuthTests(unittest.TestCase):
         self.now+=901
         self.assert_error("invalid_token",self.store.introspect,token,resource=self.resource)
 
+    def test_prefix_change_invalidates_pending_consent_and_access(self):
+        key=self.begin()
+        token=self.exchange(self.code())["access_token"]
+        alternate=GrantStore(self.db,issuer=self.issuer+"/board-new",resource=self.resource+"/new",
+                             clients=[Client("fixture",self.redirect,"Fixture",frozenset((READ,WRITE)))],
+                             authorize=lambda p,s:True,now=lambda:self.now)
+        self.assert_error("access_denied",alternate.consent,key,principal=self.member,browser_session_binding=self.session,approve=True)
+        self.assert_error("invalid_token",alternate.introspect,token,resource=self.resource+"/new")
+
     def test_atomic_code_exchange(self):
         code=self.code()
         outcomes=[]

@@ -21,7 +21,7 @@
       if (identity) headers["X-Workboard-Identity"]=identity;
     }
     if (auth) headers.Authorization = "Bearer " + auth;
-    const r = await fetch("/api/v1/" + path,{method:body===undefined?"GET":"POST",headers,credentials:"same-origin",cache:"no-store",body:body===undefined?undefined:JSON.stringify(body)});
+    const r = await fetch($("oauth-root").dataset.apiBase + path,{method:body===undefined?"GET":"POST",headers,credentials:"same-origin",cache:"no-store",body:body===undefined?undefined:JSON.stringify(body)});
     const data=await r.json();
     if (!r.ok) throw new Error(String(r.status));
     return data;

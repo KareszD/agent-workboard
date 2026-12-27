@@ -75,8 +75,9 @@ class GrantStore:
     def __init__(self, path, *, issuer, resource, clients, authorize, now=time.time):
         self.path = path
         self.issuer = HTTPS(issuer)
-        if urlsplit(self.issuer).path not in ("",):
-            raise ValueError("issuer must be origin without trailing slash")
+        issuer_path=urlsplit(self.issuer).path
+        if issuer_path and not re.fullmatch(r"(?:/[A-Za-z0-9][A-Za-z0-9_-]{0,62}){1,4}",issuer_path):
+            raise ValueError("issuer must have a canonical configured prefix")
         self.resource = HTTPS(resource)
         self.clients = {}
         for c in clients:
@@ -216,7 +217,7 @@ class GrantStore:
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM oauth_consent WHERE digest=? AND expires>?", (hash_key(consent_id), now)).fetchone()
-            if not row or self.principal(row) != principal or row["session_digest"] != hash_key(browser_session_binding):
+            if not row or row["resource"] != self.resource or self.principal(row) != principal or row["session_digest"] != hash_key(browser_session_binding):
                 raise OAuthError("access_denied")
             c = self.registered(row["client"], row["redirect"])
             scope = self.scopes(row["scopes"], c)
@@ -298,15 +299,15 @@ class GrantStore:
         if not isinstance(token, str) or not token.startswith("awo_") or not KEY.fullmatch(token[4:]):
             return
         with self.db() as db:
-            db.execute("""UPDATE oauth_grants SET revoked=1 WHERE client=? AND id IN
-                        (SELECT grant_id FROM oauth_access WHERE digest=?)""", (c.client_id, hash_key(token)))
+            db.execute("""UPDATE oauth_grants SET revoked=1 WHERE client=? AND resource=? AND id IN
+                        (SELECT grant_id FROM oauth_access WHERE digest=?)""", (c.client_id, self.resource, hash_key(token)))
 
     def list_member(self, principal):
         if not self.allowed(principal, (READ,)):
             raise OAuthError("access_denied")
         with self.db() as db:
-            rows = db.execute("SELECT id,client,scopes,expires,revoked FROM oauth_grants WHERE member=? AND project=? AND expires>? ORDER BY expires DESC LIMIT 100",
-                              (principal.member_id,principal.project,self.now())).fetchall()
+            rows = db.execute("SELECT id,client,scopes,expires,revoked FROM oauth_grants WHERE member=? AND project=? AND resource=? AND expires>? ORDER BY expires DESC LIMIT 100",
+                              (principal.member_id,principal.project,self.resource,self.now())).fetchall()
         return [dict(row) for row in rows]
 
     def revoke_member(self, grant_id, *, principal):
@@ -314,5 +315,5 @@ class GrantStore:
         if not isinstance(grant_id, str) or not KEY.fullmatch(grant_id) or not isinstance(principal, Principal):
             raise OAuthError("invalid_request")
         with self.db() as db:
-            db.execute("UPDATE oauth_grants SET revoked=1 WHERE id=? AND member=? AND project=?",
-                       (grant_id, principal.member_id, principal.project))
+            db.execute("UPDATE oauth_grants SET revoked=1 WHERE id=? AND member=? AND project=? AND resource=?",
+                       (grant_id, principal.member_id, principal.project, self.resource))

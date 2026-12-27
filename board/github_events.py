@@ -276,9 +276,18 @@ def receive(board,project,alias,repo,headers,raw):
                      {"repository_alias":alias,"kind":kind,"object_id":record["object_id"]})
     return 200,{"accepted":True,"replayed":False,"source":"authenticated_delivery"}
 
-def _event_view(row):
+def _event_view(row,mappings):
+    record=json.loads(row["record"])
+    # Old imported metadata is projected without disclosing any exact
+    # currently configured HMAC value; audit storage remains unchanged.
+    secret=mappings.get(row["repository_alias"],{}).get("secret")
+    if secret:
+        if record.get("commit_sha")==secret:
+            record["commit_sha"]="[REDACTED]"
+        if isinstance(record.get("head_branch"),str) and secret in record["head_branch"].casefold():
+            record["head_branch"]=None
     return {"repository_alias":row["repository_alias"],"repository_id":row["repository_id"],
-            "received_at":row["received_at"],"record":json.loads(row["record"]),
+            "received_at":row["received_at"],"record":record,
             "source":"github_compatible_signed_delivery"}
 
 def board_api(board,c,project,tail,method,body,principal,now):
@@ -288,7 +297,7 @@ def board_api(board,c,project,tail,method,body,principal,now):
     if not tail and method=="GET":
         rows=c.execute("""SELECT * FROM workboard_git_deliveries WHERE project_id=?
            ORDER BY received_at DESC,delivery_id LIMIT 100""",(project,))
-        return {**base,"events":[_event_view(r) for r in rows]}
+        return {**base,"events":[_event_view(r,mappings) for r in rows]}
     if len(tail)!=1:
         raise BoardError(404,"Route not found")
     task=_id(tail[0])
@@ -301,6 +310,8 @@ def board_api(board,c,project,tail,method,body,principal,now):
         if alias not in mappings:
             raise BoardError(409,"Repository alias is not configured for this project")
         sha=_sha(body.get("commit_sha"))
+        if sha==mappings[alias]["secret"]:
+            raise BoardError(400,"Invalid commit object id")
         pr=_positive(body["pr_number"]) if body.get("pr_number") is not None else None
         c.execute("""INSERT INTO workboard_git_task_links VALUES(?,?,?,?,?,?,?)
           ON CONFLICT(project_id,task_id) DO UPDATE SET repository_alias=excluded.repository_alias,
@@ -314,13 +325,15 @@ def board_api(board,c,project,tail,method,body,principal,now):
     if not link:
         return {**base,"task_id":task,"link":None,"events":[]}
     linked=dict(link)
+    if linked["commit_sha"]==mappings.get(linked["repository_alias"],{}).get("secret"):
+        linked["commit_sha"]="[REDACTED]"
     linked["current_config_matches"]=mappings.get(link["repository_alias"],{}).get("repository_id")==link["repository_id"]
     rows=c.execute("""SELECT * FROM workboard_git_deliveries WHERE project_id=? AND repository_alias=?
        AND repository_id=? AND commit_sha=? ORDER BY source_at DESC,received_at DESC,delivery_id LIMIT 100""",
        (project,link["repository_alias"],link["repository_id"],link["commit_sha"]))
     events=[]
     for r in rows:
-        event=_event_view(r)
+        event=_event_view(r,mappings)
         if event["record"]["kind"]=="pull_request" and link["pr_number"] is not None and event["record"]["number"]!=link["pr_number"]:
             continue
         events.append(event)

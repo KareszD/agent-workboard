@@ -663,7 +663,15 @@ def oversight_cli(args, c):
         visible={k:v for k,v in (body or {}).items() if k!="lease_id"}
         if has_secret(base + suffix) or has_secret(json.dumps(visible,ensure_ascii=True)):
             raise BoardError("Oversight metadata cannot contain credentials or lease receipts.", exit_code=2)
-        return c.request(method, base + suffix, body, request_id=args.request_id)
+        try:
+            return c.request(method, base + suffix, body, request_id=args.request_id)
+        except BoardError as exc:
+            if exc.status==400:
+                # The server may recognize a copied receipt from another
+                # active claim that this local client cannot know. Never
+                # echo a rejected caller-supplied idempotency key.
+                raise BoardError(str(exc),exit_code=exc.exit_code,status=exc.status) from None
+            raise
 
     if action in ("health", "budget", "knowledge-list", "git-events"):
         return request("GET", "/" + {"health":"summary", "budget":"policy", "knowledge-list":"knowledge", "git-events":"git"}[action])

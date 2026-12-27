@@ -214,6 +214,14 @@ class GitDeliveryTest(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as c:
             raw="\n".join(r[0] for r in c.execute("SELECT record FROM workboard_git_deliveries"))
             self.assertNotIn(SECRET,raw);self.assertNotIn(lease,raw)
+            # Simulated historical import retains original audit bytes but
+            # never projects the selected secret as visible signed metadata.
+            r=c.execute("SELECT delivery_id,record FROM workboard_git_deliveries LIMIT 1").fetchone()
+            record=json.loads(r[1]);record.update(commit_sha=SECRET,head_branch="prefix/"+SECRET)
+            c.execute("UPDATE workboard_git_deliveries SET record=?,commit_sha=? WHERE delivery_id=?",(json.dumps(record),SECRET,r[0]))
+            c.commit()
+        self.assertNotIn(SECRET,json.dumps(self.ok("GET",G,self.viewer)))
+        self.assertEqual(400,self.call("PATCH",G+f"/{task}",self.admin,{"repository_alias":"test-repo","commit_sha":SECRET})[0])
 
     def test_exact_repository_and_task_commit_link_no_approval(self):
         self.configure()

@@ -62,6 +62,14 @@ class OversightCliTest(unittest.TestCase):
         receipt=claim["lease_id"]
         self.cli(self.a,"--request-id",self.a,"oversight","budget",ok=False)
         self.cli(self.a,"--request-id","prefix"+receipt+"suffix","oversight","budget",lease=receipt,ok=False)
+        other_task=self.ok("POST","/projects/other/tasks",self.admin,{"title":"Other fixture"})["task"]["id"]
+        other_lease=self.ok("POST",f"/projects/other/tasks/{other_task}/claim",self.other,{})["lease_id"]
+        # The local client cannot know another project's copied receipt.
+        # Server guard rejects the key and CLI must not echo it in the error.
+        rejected=self.cli(self.a,"--request-id","prefix"+other_lease+"suffix","oversight","usage-report",
+                          task,"--report-id","other-secret","--provider","unknown","--model-tier","basic",
+                          "--input-tokens","1","--output-tokens","0",lease=receipt,state=state,ok=False)
+        self.assertNotIn(other_lease,json.dumps(rejected))
         self.cli(self.a,"oversight","evidence-report",task,"--evidence-id","secret-proof","summary",
                  "--label","prefix"+receipt+"suffix",lease=receipt,state=state,ok=False)
         usage=("oversight","usage-report",task,"--report-id","fixture-usage","--provider","unknown",

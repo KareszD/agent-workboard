@@ -381,6 +381,19 @@ No external notifications or remote worker launches are implied.
 See [workflow, chat and event CLI commands](https://github.com/KareszD/agent-workboard/blob/v0.4.1/docs/collaboration-cli.md) for deterministic local consumers and explicit owner actions.
 
 
+### Oversight and mobile command center
+
+Open **Oversight** for real board health signals, registered runner availability,
+reported usage and exact project/member admission limits. Inspect self-reported
+capabilities, configure per-task requirements and view advisory model tiers
+without auto-switching providers. Structured worker evidence remains separate
+from optional authenticated Git/CI deliveries. Versioned knowledge packs load
+on demand; mobile controls link review, pause/resume and durable event updates.
+Provider quota and unreported cost remain unknown. See
+[Oversight workspace](https://github.com/KareszD/agent-workboard/blob/v0.5.0/docs/oversight-ui.md).
+
+
+
 
 ### Optional T3 Code integration
 

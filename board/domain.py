@@ -189,6 +189,9 @@ def _evidence(value: Any) -> Any:
     return value
 
 
+from . import oversight, github_events
+
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS workboard_projects (
   id TEXT PRIMARY KEY,
@@ -345,6 +348,8 @@ class Board:
             c.executescript(WORKFLOW_SCHEMA)
             from .collaboration import CHAT_SCHEMA
             c.executescript(CHAT_SCHEMA)
+            c.executescript(oversight.SCHEMA)
+            c.executescript(github_events.SCHEMA)
         finally:
             if self._anchor is None:
                 c.close()
@@ -724,6 +729,7 @@ class Board:
             "requesters":self._requesters(c,project),
             "active_request_members":self._active_request_members(c,project),
             "workflows": claim_context(c, project, principal),
+            "oversight": oversight.context(c, project, principal, now),
         }
 
     @staticmethod
@@ -751,7 +757,20 @@ class Board:
         workflow = ctx.get("workflows", {}).get(task_id)
         if workflow and workflow["common_block"]:
             blocked.append(workflow["common_block"])
-        return {**route, "manual_allowed": mode in ("manual", "mixed"), "blocked_by": blocked}
+        ov = ctx["oversight"]
+        required = oversight.needs_cap(ov["requirements"].get(task_id))
+        choices = oversight.recommended(ctx, task_id, route) if required else []
+        if required and not choices:
+            blocked.append("No approved ready runner satisfies reported requirements")
+        budget = oversight.budget_error(ov, None, task=task_id)
+        if budget:
+            blocked.append(budget)
+        result = {**route, "manual_allowed": mode in ("manual", "mixed") and not required,
+                  "blocked_by": list(dict.fromkeys(blocked))}
+        if oversight.nonempty(ov["requirements"].get(task_id)):
+            result["requirements"] = ov["requirements"][task_id]
+            result["recommended_runners"] = choices
+        return result
 
     def _route_claim_error(self, ctx: dict, task_id: str) -> str | None:
         workflow = ctx.get("workflows", {}).get(task_id)
@@ -773,7 +792,7 @@ class Board:
             return "Task is pinned to a different runner"
         elif not self._shared_request_allowed(selected, ctx["requesters"].get(task_id), ctx["active_request_members"]):
             return "Runner owner has not shared this machine with the task requester"
-        return None
+        return oversight.claim_error(ctx, task_id)
 
     def _route_policy_body(self, c: sqlite3.Connection, project: str, body: dict, principal: dict,
                            now: float, *, inherit: bool = False, requester: str | None = None,
@@ -1152,7 +1171,7 @@ class Board:
     def _create_task(self, c: sqlite3.Connection, project: str, body: dict, principal: dict) -> dict:
         self._permit(principal, "admin", "owner", "agent")
         _only(body, {"title", "description", "priority", "status", "kind", "feature",
-                     "model_hint", "owner_hold", "touches", "depends_on", "routing"})
+                     "model_hint", "owner_hold", "touches", "depends_on", "routing", "requirements"})
         routing = None
         if "routing" in body:
             if not isinstance(body["routing"], dict):
@@ -1176,6 +1195,8 @@ class Board:
         if principal.get("member_id"):
             c.execute("INSERT INTO workboard_task_requesters(project_id,task_id,member_id) VALUES(?,?,?)",
                       (project,task_id,principal["member_id"]))
+        if "requirements" in body:
+            oversight.set_requirements(self, c, project, task_id, body["requirements"], principal, time.time())
         if routing is not None and routing["mode"] != "inherit":
             c.execute("INSERT INTO workboard_task_routes(project_id,task_id,mode,runner_id) VALUES(?,?,?,?)",
                       (project, task_id, routing["mode"], routing["runner_id"]))
@@ -1375,7 +1396,7 @@ class Board:
                              r["sharing"]["generation"] if r["sharing"] else 0,
                              r["sharing"]["consented"] if r["sharing"] else False)
                             for r in route_ctx["registry"].values()),
-                      tuple(sorted(route_ctx["active_request_members"])))
+                      tuple(sorted(route_ctx["active_request_members"])), route_ctx["oversight"]["day"])
             if marker == previous:
                 return None, marker
             raw = c.execute(
@@ -1850,6 +1871,23 @@ class Board:
                 self._project(c, project_id)
                 principal = self._fresh_member_principal(c,principal)
                 return self._registry_mutation(c, project_id, method, tail, body, principal, time.time())
+        if tail and tail[0] == "oversight":
+            if method == "GET":
+                c = self._connect()
+                try:
+                    c.execute("PRAGMA query_only=ON")
+                    c.execute("BEGIN")
+                    self._project(c, project_id)
+                    principal = self._fresh_member_principal(c,principal)
+                    self._scope(principal, project_id)
+                    return oversight.dispatch(self, c, project_id, tail[1:], method, query, body, principal, time.time())
+                finally:
+                    c.close()
+            with self._tx() as c:
+                self._project(c, project_id)
+                principal = self._fresh_member_principal(c,principal)
+                self._scope(principal, project_id)
+                return oversight.dispatch(self, c, project_id, tail[1:], method, query, body, principal, time.time())
         error: BoardError | None = None
         result: dict = {}
         with self._tx() as c:

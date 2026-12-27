@@ -22,6 +22,8 @@ from .secret_guard import contains_oauth_secret, scrub_oauth
 from .maintenance import UpdateGate, PROTOCOL as UPDATE_PROTOCOL
 
 MAX_BODY = 1024 * 1024
+WEBHOOK_BODY_DEADLINE = 30.0
+WEBHOOK_SLOTS = 8
 STATIC_SUFFIXES = {".html", ".css", ".js", ".svg", ".png", ".webp", ".ico", ".woff2", ".json"}
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -98,6 +100,9 @@ class WorkboardServer(ThreadingHTTPServer):
         self.update = UpdateGate(self.board)
         self.web_dir = Path(web_dir).resolve()
         self.connections = threading.BoundedSemaphore(64)
+        # Unauthenticated admitted webhook bodies may consume only a small
+        # fraction of global sockets; ordinary traffic retains headroom.
+        self.webhook_slots = threading.BoundedSemaphore(WEBHOOK_SLOTS)
         self.agent_condition = threading.Condition()
         self.agent_generation = 0
         self.agent_waiters: set[str] = set()
@@ -486,8 +491,67 @@ class Handler(BaseHTTPRequestHandler):
             return status, result
         raise AuthError(404, "route not found")
 
+    def receive_github_webhook(self, parts: list[str], query: dict):
+        from . import github_events
+        if self.command != "POST" or len(parts) != 4 or parts[:2] != ["github", "webhook"]:
+            raise AuthError(404, "Route not found")
+        if query or self.path != "/api/v1/" + "/".join(parts):
+            raise AuthError(400, "Webhook target must be canonical")
+        self.close_connection=True
+        if any(self.headers.get_all(k, []) for k in ("Cookie", "Origin", "Authorization", "Transfer-Encoding", "Content-Encoding", "Expect", "Trailer", "TE")):
+            raise AuthError(400, "Webhook requires a direct unencoded signed delivery")
+        lengths=self.headers.get_all("Content-Length",[])
+        if len(lengths)!=1 or not re.fullmatch(r"[0-9]{1,10}",lengths[0]):
+            raise AuthError(400,"Invalid webhook Content-Length")
+        length=int(lengths[0])
+        if length>MAX_BODY:
+            raise AuthError(413,"Webhook body exceeds limit")
+        if length==0 or len(self.headers.get_all("Content-Type",[]))!=1 or self.headers.get_content_type()!="application/json":
+            raise AuthError(415,"Webhook requires a JSON body")
+        github_events.validate_headers(self.headers)
+        # Reject disabled/unknown mappings before consuming a body. This first
+        # check is not authorization: the current mapping is loaded again
+        # under the final mutation gate after the untrusted body has arrived.
+        github_events.mapping(self.server.board,parts[2],parts[3])
+        if not self.server.webhook_slots.acquire(blocking=False):
+            raise AuthError(429,"Webhook intake capacity reached; retry later")
+        try:
+            deadline=time.monotonic()+WEBHOOK_BODY_DEADLINE
+            raw=bytearray()
+            try:
+                while len(raw)<length:
+                    remaining=deadline-time.monotonic()
+                    if remaining<=0:
+                        raise TimeoutError()
+                    self.connection.settimeout(min(remaining,15.0))
+                    # read1 performs at most one raw socket read, so a sender
+                    # cannot reset the total deadline by trickling bytes.
+                    chunk=self.rfile.read1(min(65536,length-len(raw)))
+                    if not chunk:
+                        raise AuthError(400,"Incomplete webhook body")
+                    raw.extend(chunk)
+                if time.monotonic()>=deadline:
+                    raise TimeoutError()
+            except TimeoutError:
+                raise AuthError(408,"Webhook body deadline exceeded") from None
+            finally:
+                self.connection.settimeout(15)
+            with self.server.update.lock:
+                self.server.update.assert_admission("POST",parts)
+                # Revalidate exact operator config at the authorization
+                # linearization point. Removed/rotated mappings fail closed.
+                repo=github_events.mapping(self.server.board,parts[2],parts[3])
+                status,result=github_events.receive(self.server.board,parts[2],parts[3],repo,self.headers,bytes(raw))
+            if result.get("accepted") and not result.get("replayed"):
+                self.server.signal_agent_change()
+            return self.respond(status,result)
+        finally:
+            self.server.webhook_slots.release()
+
     def handle_api(self, parts: list[str], query: dict):
         method = self.command
+        if parts[:1] == ["github"]:
+            return self.receive_github_webhook(parts, query)
         if method in {"GET", "HEAD"} and (self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length", "0") != "0"):
             raise AuthError(400, "GET and HEAD requests must not carry a body")
         body = self.read_body() if method in {"POST", "PATCH", "DELETE"} else {}
@@ -693,8 +757,11 @@ class Handler(BaseHTTPRequestHandler):
             (len(parts) == 4 and parts[2:] == ["runners", "register"]) or
             (len(parts) == 5 and parts[2] == "runners" and parts[4] in ("heartbeat", "sharing-consent"))
         )
-        if runner_report and browser_session is not None:
-            raise AuthError(403, "Local runner registration and heartbeat require a scoped agent bearer")
+        oversight_report = (len(parts) == 5 and parts[0] == "projects" and parts[2] == "oversight"
+                            and ((method == "PATCH" and parts[3] == "capabilities")
+                                 or (method == "POST" and parts[3] in ("usage", "evidence"))))
+        if (runner_report or oversight_report) and browser_session is not None:
+            raise AuthError(403, "Local runner reporting requires an explicit scoped bearer")
         # Avoid allocating durable replay slots for unauthorised scopes.
         if parts[:1] == ["projects"] and len(parts) >= 2:
             if principal["role"] != "admin" and principal["project"] != parts[1]:
@@ -773,8 +840,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise AuthError(404, "API route not found")
             return self.static(parts)
         except (AuthError, BoardError) as exc:
-            return self.fail(exc.status, str(exc))
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            try:
+                return self.fail(exc.status, str(exc))
+            except (ConnectionError, TimeoutError):
+                # A disconnected partial-body client must not print socket
+                # addresses or traceback/path details to server logs.
+                return
+        except (ConnectionError, TimeoutError):
             return
         except Exception as exc:
             # A fenced mutation may have succeeded before an unexpected error.

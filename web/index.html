@@ -34,7 +34,7 @@
       <div class="nav-group">
         <p class="micro-label">Manage</p>
         <nav class="navigation" aria-label="Configuration">
-          <button type="button" data-view="setup"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18" fill="none"/></svg> Agent setup</button>
+          <button type="button" data-view="setup"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18" fill="none"/></svg> <span id="setup-nav-label">Agent setup</span></button>
         </nav>
       </div>
       <div class="sidebar-footer">
@@ -52,6 +52,7 @@
         <div class="top-actions">
           <span class="update-label" id="last-update">Connecting</span>
           <button class="icon-btn" id="refresh" type="button" aria-label="Refresh" title="Refresh"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 7m2-13v6h-6" fill="none"/></svg></button>
+          <button class="button invite-button" id="invite-member" type="button" aria-label="Invite member" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3" fill="none"/><path d="M3 19v-2a6 6 0 0 1 12 0v2m4-10v6m-3-3h6" fill="none"/></svg><span>Invite <span class="invite-long">member</span></span></button>
           <button class="button primary" id="create-task" type="button"><span aria-hidden="true">＋</span><span>New task</span></button>
         </div>
       </header>

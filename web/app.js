@@ -1,5 +1,22 @@
 'use strict';
-const API='/api/v1';
+// The script is served from the service mount; derive the same-origin public
+// base rather than guessing from a project deep link or exposing a credential.
+// A separately installed prefix bridge may serve runtime/app.js and rewrite
+// root-relative API requests. Require its matching, same-origin script path.
+function serviceMount(){
+  const script=new URL(document.currentScript?.src||'/app.js',location.origin);
+  const own=script.origin===location.origin&&script.pathname.endsWith('/app.js');
+  const candidate=own?script.pathname.slice(0,-'app.js'.length):'/';
+  const directory=/^\/(?:[A-Za-z0-9][A-Za-z0-9_.~-]*\/)*$/.test(candidate)?candidate:'/';
+  const bridgeBase=directory.endsWith('/runtime/')?directory.slice(0,-'runtime/'.length):null;
+  const bridged=bridgeBase!==null&&Array.from(document.scripts).some(el=>{
+    try{const u=new URL(el.src,location.origin);return u.origin===location.origin&&u.pathname===bridgeBase+'private/bridge.js'}catch{return false}
+  });
+  const mount=bridged?bridgeBase:directory;
+  return {base:location.origin+mount.replace(/\/$/,''),api:bridged?'/api/v1':mount+'api/v1',
+    signIn:location.origin+(bridged?location.pathname:mount)};
+}
+const SERVICE=serviceMount(), API=SERVICE.api;
 const $=s=>document.querySelector(s);
 const h=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const arr=v=>Array.isArray(v)?v:[];
@@ -15,6 +32,8 @@ let toastTimer;
 let loadEpoch=0;
 let sessionEpoch=0;
 let drawerEpoch=0;
+let modalEpoch=0;
+let mintBusy=false,mintAttempt=0;
 function currentScope(){return {project:state.project,token:state.token,epoch:sessionEpoch}}
 function sameScope(scope){return scope.project===state.project&&scope.token===state.token&&scope.epoch===sessionEpoch}
 function notify(message,error=false){const t=$('#toast');t.textContent=message;t.className='toast show'+(error?' error':'');clearTimeout(toastTimer);toastTimer=setTimeout(()=>{t.className='toast'},4500)}
@@ -22,6 +41,7 @@ function projectPath(path=''){return '/projects/'+encodeURIComponent(state.proje
 function taskPath(id,path=''){return projectPath('/tasks/'+encodeURIComponent(id)+path)}
 function canManage(){return ['admin','owner'].includes(state.me?.role)}
 function isAdmin(){return state.me?.role==='admin'}
+function canInvite(){return isAdmin()&&!!currentProject()&&!updateLocked()}
 function taskById(id){return state.tasks.find(t=>t.id===id)}
 function currentProject(){return state.projects.find(p=>p.id===state.project)}
 function splitCsv(s){return String(s||'').split(/[\n,]+/).map(x=>x.trim()).filter(Boolean)}
@@ -43,7 +63,7 @@ async function api(path,method='GET',body,token=state.token){
   if(token)headers.Authorization='Bearer '+token;
   if(body!==undefined)headers['Content-Type']='application/json';
   if(method!=='GET'&&method!=='HEAD')headers['Idempotency-Key']=actionKey();
-  const init={method,headers,cache:'no-store',credentials:'omit'};
+  const init={method,headers,cache:'no-store',credentials:'omit',redirect:'error'};
   if(body!==undefined)init.body=JSON.stringify(body);
   if(typeof AbortSignal.timeout==='function')init.signal=AbortSignal.timeout(16000);
   let response;try{response=await fetch(API+path,init)}catch(e){if(method!=='GET'&&method!=='HEAD')throw new Error('The request outcome is unknown. Refresh current board or token state before retrying.');throw e}
@@ -76,6 +96,8 @@ function renderNav(){
   $('#review-count').textContent=state.tasks.filter(t=>lane(t)==='review').length||'';
   $('#new-project').hidden=!isAdmin();$('#new-project').disabled=updateLocked();
   $('#create-task').disabled=!(canManage()&&state.project&&!updateLocked());
+  $('#invite-member').hidden=!isAdmin()||!currentProject();$('#invite-member').disabled=!canInvite()||mintBusy;
+  $('#setup-nav-label').textContent=isAdmin()?'Members & setup':'Agent setup';
   $('#signout').hidden=!state.me;
   $('#last-update').textContent=state.last?'Updated '+ago(state.last):'Not synced';
   const installed=state.version.installed_version||state.version.version||state.health.version||'';$('.footer-tag').textContent=installed?String(installed):'SELF-HOSTED';$('.footer-tag').title='Installed Workboard version';
@@ -192,19 +214,19 @@ async function queueUpdate(version){
     const status=await api('/update/install','POST',{version});
     if(!sameScope(scope))return;state.updateSubmitting=false;
     acceptUpdateStatus(status,state.health);if(!UPDATE_ACTIVE.has(updateState())&&updateState()!=='completed')throw Error('The server did not confirm an update request. Check status before trying again.');
-    $('#modal').close();render();scheduleUpdatePoll(true);notify('Update request queued');
+    closeModal();render();scheduleUpdatePoll(true);notify('Update request queued');
   }catch(e){
     if(!sameScope(scope))return;state.updateSubmitting=false;
     if(e.status)throw e;
     state.updateUnknownSince=Date.now();state.update={...state.update,state:'unknown',target_version:version,message:'The installation request outcome is unknown. Checking the supervisor before allowing another attempt.'};state.maintenancePending=true;state.updateNoticeDismissed=false;
-    $('#modal').close();render();scheduleUpdatePoll(true);
+    closeModal();render();scheduleUpdatePoll(true);
   }
 }
 async function cancelQueuedUpdate(){
   if(!canCancelUpdate())throw Error('The supervisor can no longer cancel this request. Check its current status.');
   const scope=currentScope();state.updateSubmitting=true;
-  try{const status=await api('/update/cancel','POST',{});if(!sameScope(scope))return;state.updateSubmitting=false;acceptUpdateStatus(status,state.health);$('#modal').close();render();scheduleUpdatePoll(true);notify('Cancellation requested')}
-  catch(e){if(!sameScope(scope))return;state.updateSubmitting=false;if(e.status)throw e;$('#modal').close();state.updateOffline=true;render();scheduleUpdatePoll(true);notify('Cancellation outcome unknown. Checking supervisor status.',true)}
+  try{const status=await api('/update/cancel','POST',{});if(!sameScope(scope))return;state.updateSubmitting=false;acceptUpdateStatus(status,state.health);closeModal();render();scheduleUpdatePoll(true);notify('Cancellation requested')}
+  catch(e){if(!sameScope(scope))return;state.updateSubmitting=false;if(e.status)throw e;closeModal();state.updateOffline=true;render();scheduleUpdatePoll(true);notify('Cancellation outcome unknown. Checking supervisor status.',true)}
 }
 
 function versionStatus(){
@@ -293,20 +315,23 @@ function versionPanel(){
     (canManage()&&checked!=='disabled'&&!updateLocked()?'<div class="action-row">'+button('Check GitHub now','data-action="check-update"','button primary')+'</div>'+(isAdmin()?'<label class="checkbox"><input type="checkbox" id="auto-update"'+(enabled?' checked':'')+'>Check once daily when I open Workboard</label>':'')+'<p class="help muted">Checks contact the public GitHub release API. No task or credential data is sent. Disable automatic checks whenever you like.</p>':'')+'</article>';
 }
 function renderSetup(){
-  const origin=location.origin,project=state.project||'your-project';
+  const origin=SERVICE.base,project=state.project||'your-project';
   const prompt='You are a contributor using Workboard. Read the local project instructions and run python boardctl.py guide. Set BOARD_URL and BOARD_PROJECT to your workspace; obtain your scoped BOARD_TOKEN privately. Run python boardctl.py doctor, then python boardctl.py next --limit 8. Atomically claim-next or claim one eligible task before writing files. Preserve the lease ID privately; heartbeat while working and obey task file locks, dependencies and owner holds. Use checkpoint for handoffs. Submit real evidence for human review; do not claim a test passed if you did not run it. Release when blocked; never override another agent, approve your own work or commit credentials.';
   const shQuote=s=>"'"+String(s).replace(/'/g,"'\\''")+"'";
   const powershellQuote=s=>"'"+String(s).replace(/'/g,"''")+"'";
   const posix='export BOARD_URL='+shQuote(origin)+'\nexport BOARD_PROJECT='+shQuote(project)+'\n# Set BOARD_TOKEN with your private agent token. Never commit it.\npython boardctl.py doctor\npython boardctl.py next --limit 8\npython boardctl.py claim-next --lease-seconds 900';
   const ps='$env:BOARD_URL = '+powershellQuote(origin)+'\n$env:BOARD_PROJECT = '+powershellQuote(project)+'\n# Set $env:BOARD_TOKEN privately. Never commit it.\npython boardctl.py doctor\npython boardctl.py next --limit 8\npython boardctl.py claim-next --lease-seconds 900';
   const leases='python boardctl.py heartbeat T-1 --lease <lease_id> --lease-seconds 900\npython boardctl.py checkpoint T-1 --lease <lease_id> --note <notes>\npython boardctl.py submit T-1 --lease <lease_id> --summary <actual-result> --evidence <actual-proof> --review-kind review';
-  const tokenRows=state.tokens.map(t=>'<tr><td>'+h(t.name||t.id)+'</td><td>'+badge(t.role||'unknown')+'</td><td>'+h(t.project||'All projects')+'</td><td>'+h(formatDate(t.created_at))+'</td><td>'+button('Revoke','data-token="'+h(t.id)+'" data-action="revoke-token"','button danger')+'</td></tr>').join('');
+  const tokenRows=state.tokens.map(t=>'<tr><td>'+h(t.name||t.id)+'</td><td>'+badge(t.role||'unknown')+'</td><td>'+h(t.project||'All projects')+'</td><td>'+h(formatDate(t.created_at))+'</td><td>'+badge(t.revoked_at?'Revoked':'Active',t.revoked_at?'':'ready')+'</td><td>'+(t.revoked_at?'<span class="muted">Access removed</span>':button('Revoke','data-token="'+h(t.id)+'" data-action="revoke-token"','button danger'))+'</td></tr>').join('');
   return heading('Agent-first setup','Connect your agents','Works with any local coding agent or automation that can run Python or call HTTP. No model-provider integration is required.',button('Sign out','data-action="signout"'))+
-    '<div class="setup-grid"><article class="panel panel-padded"><div class="panel-heading"><h2>Connect in minutes</h2>'+badge('CLI ready','ready')+'</div><div class="setup-step"><div class="step-number">1</div><div><h3>Get the CLI and configure a token</h3><p>Use boardctl.py from this project’s source. Generate a project-scoped agent credential below or ask an administrator for one.</p></div></div><div class="notice">Keep tokens and lease IDs in your private environment, outside the repository. Never paste them into project instructions or commits.</div><div class="setup-step"><div class="step-number">2</div><div><h3>Configure the environment</h3><p>Run the appropriate shell commands and set BOARD_TOKEN privately.</p></div></div><p class="micro-label">Bash / macOS / Linux</p>'+codeBlock(posix,'setup-posix')+'<p class="micro-label">Windows PowerShell</p>'+codeBlock(ps,'setup-ps')+'<div class="setup-step"><div class="step-number">3</div><div><h3>Work with a lease</h3><p>Use the ID returned by claim and the private lease ID. Substitute real task ID and evidence.</p></div></div>'+codeBlock(leases,'setup-leases')+'</article><article class="panel panel-padded"><div class="panel-heading"><h2>Copyable agent instructions</h2></div><p class="description">Place this in the agent’s project guidance. Supply credentials separately, through its private environment.</p>'+codeBlock(prompt,'setup-prompt')+'<hr class="divider"><h2 class="section-title">Your session</h2><dl class="detail-grid"><div><dt>Identity</dt><dd>'+h(state.me?.name||'Authenticated user')+'</dd></div><div><dt>Role</dt><dd>'+h(state.me?.role||'—')+'</dd></div><div><dt>Project</dt><dd>'+h(currentProject()?.name||state.me?.project||'All accessible')+'</dd></div><div><dt>Endpoint</dt><dd class="mono">'+h(origin+API)+'</dd></div></dl></article>'+
+    (isAdmin()?'<article class="panel panel-padded member-panel"><div class="panel-heading member-heading"><div><p class="micro-label">Project access</p><h2>Members &amp; tokens</h2></div><div class="action-row">'+(canInvite()?button('Invite member','data-action="invite-member"','button primary'):'')+button('Advanced token','data-action="new-token"')+'</div></div><p class="description">Give each person or worker a separate credential. Viewer is read-only; Agent can claim, checkpoint and submit work in one project. Use Advanced token only for deliberate Owner or Administrator access.</p><div class="table-wrap">'+(tokenRows?'<table class="task-table"><thead><tr><th>Name</th><th>Role</th><th>Project</th><th>Created</th><th>Status</th><th>Action</th></tr></thead><tbody>'+tokenRows+'</tbody></table>':'<p class="muted">Loading access tokens, or none available.</p>')+'</div><p class="help muted">Revocation ends access immediately. Token secrets cannot be recovered; issue a new credential if needed.</p></article>':'')+
+    '<div class="setup-grid"><article class="panel panel-padded"><div class="panel-heading"><h2>Connect in minutes</h2>'+badge('CLI ready','ready')+'</div><div class="setup-step"><div class="step-number">1</div><div><h3>Get the CLI and configure a token</h3><p>Use boardctl.py from this project’s source. Generate a project-scoped agent credential below or ask an administrator for one.</p></div></div><div class="notice">Keep tokens and lease IDs in your private environment, outside the repository. Never paste them into project instructions or commits.</div><div class="setup-step"><div class="step-number">2</div><div><h3>Configure the environment</h3><p>Run the appropriate shell commands and set BOARD_TOKEN privately.</p></div></div><p class="micro-label">Bash / macOS / Linux</p>'+codeBlock(posix,'setup-posix')+'<p class="micro-label">Windows PowerShell</p>'+codeBlock(ps,'setup-ps')+'<div class="setup-step"><div class="step-number">3</div><div><h3>Work with a lease</h3><p>Use the ID returned by claim and the private lease ID. Substitute real task ID and evidence.</p></div></div>'+codeBlock(leases,'setup-leases')+'</article><article class="panel panel-padded"><div class="panel-heading"><h2>Copyable agent instructions</h2></div><p class="description">Place this in the agent’s project guidance. Supply credentials separately, through its private environment.</p>'+codeBlock(prompt,'setup-prompt')+'<hr class="divider"><h2 class="section-title">Your session</h2><dl class="detail-grid"><div><dt>Identity</dt><dd>'+h(state.me?.name||'Authenticated user')+'</dd></div><div><dt>Role</dt><dd>'+h(state.me?.role||'—')+'</dd></div><div><dt>Project</dt><dd>'+h(currentProject()?.name||state.me?.project||'All accessible')+'</dd></div><div><dt>Endpoint</dt><dd class="mono">'+h(origin+'/api/v1')+'</dd></div></dl></article>'+
     versionPanel()+
-    (isAdmin()?'<article class="panel panel-padded"><div class="panel-heading"><h2>Access tokens</h2>'+button('Create token','data-action="new-token"','button primary')+'</div><p class="description">Create individual scoped tokens. The secret is displayed only once; revoking a token immediately removes access.</p><div class="table-wrap">'+(tokenRows?'<table class="task-table"><thead><tr><th>Name</th><th>Role</th><th>Project</th><th>Created</th><th>Action</th></tr></thead><tbody>'+tokenRows+'</tbody></table>':'<p class="muted">No token list is available.</p>')+'</div></article>':'')+'</div>';
+    '</div>';
 }
-function setModal(body){const el=$('#modal');$('#modal-body').innerHTML=body;if(!el.open)el.showModal()}
+function clearReveal(){copyValues.delete('reveal-token');copyValues.delete('invite-instructions');copyValues.delete('invite-signin')}
+function setModal(body){const el=$('#modal');clearReveal();modalEpoch++;$('#modal-body').innerHTML=body;if(!el.open)el.showModal()}
+function closeModal(){if(mintBusy)return;modalEpoch++;clearReveal();$('#modal-body').innerHTML='';if($('#modal').open)$('#modal').close()}
 function modalHeader(title,closable=true){return '<header class="modal-head"><h2 id="modal-heading">'+h(title)+'</h2>'+(closable?button(icon('close'),'data-action="close-modal" aria-label="Close dialog"','icon-btn'):'')+'</header>'}
 function field(name,label,value='',opts={}){const type=opts.type||'text',required=opts.required?' required':'',placeholder=opts.placeholder?' placeholder="'+h(opts.placeholder)+'"':'',max=opts.max?' maxlength="'+opts.max+'"':'',autocomplete=opts.autocomplete?' autocomplete="'+h(opts.autocomplete)+'"':'';
   return '<div class="field"><label for="field-'+h(name)+'">'+h(label)+'</label>'+(opts.options?'<select id="field-'+h(name)+'" name="'+h(name)+'"'+required+'>'+opts.options.map(([v,l])=>'<option value="'+h(v)+'"'+(v===value?' selected':'')+'>'+h(l)+'</option>').join('')+'</select>':type==='textarea'?'<textarea id="field-'+h(name)+'" name="'+h(name)+'"'+required+placeholder+max+'>'+h(value)+'</textarea>':'<input id="field-'+h(name)+'" name="'+h(name)+'" type="'+type+'" value="'+h(value)+'"'+required+placeholder+max+autocomplete+'>')+(opts.help?'<p class="help">'+h(opts.help)+'</p>':'')+'</div>';
@@ -332,13 +357,37 @@ function taskModal(task={}){
     field('touches','File locks',arr(task.touches).join('\n'),{type:'textarea',help:'Relative file or directory paths, one per line. Active conflicting claims are not eligible.',placeholder:'src/auth.py\nweb/app.js'})+
     dialogError()+formButtons(edit?'Save changes':'Create task')+'</form></div>');
 }
+function inviteModal(){
+  if(!canInvite()||mintBusy)return;
+  const projects=state.projects.map(p=>[p.id,p.name||p.id]);
+  setModal(modalHeader('Invite a member')+'<div class="modal-content"><p class="description">Create their own access token in a few seconds. Nothing is sent automatically.</p><form data-form="invite-member">'+
+    field('name','Person or agent name','',{required:true,max:80,autocomplete:'off',placeholder:'e.g. Alex or build-worker'})+
+    field('project','Project',state.project,{options:projects,required:true,help:'This member receives access to this project only.'})+
+    '<fieldset class="invite-roles"><legend>Access level</legend><label class="invite-role"><input type="radio" name="role" value="viewer" checked required><span><strong>Viewer <span class="invite-recommended">Recommended</span></strong><small>See tasks, progress and activity. Cannot change the board.</small></span></label><label class="invite-role"><input type="radio" name="role" value="agent" required><span><strong>Agent / worker</strong><small>Read and create tasks, claim eligible work, add notes and submit evidence. Cannot manage members or approve work.</small></span></label></fieldset>'+
+    '<p class="notice">The token is a private credential. Share it directly with this member, not in a link, public message, project prompt or repository. You can revoke it anytime.</p>'+dialogError()+formButtons('Create invitation')+'</form></div>');
+}
 function tokenModal(){
   const projectOptions=state.projects.map(p=>[p.id,p.name||p.id]);
-  setModal(modalHeader('Create access token')+'<div class="modal-content"><form data-form="new-token">'+field('name','Name','',{required:true,max:120,placeholder:'e.g. frontend agent'})+field('role','Role','agent',{options:[['agent','Agent · claim and submit work'],['viewer','Viewer · read-only'],['owner','Owner · project management'],['admin','Administrator · all projects']]})+field('project','Project scope',state.project,{options:[['','Choose project'],...projectOptions],help:'All non-admin roles require exactly one project. Admin credentials have considerable power.'})+'<div class="notice">Only create administrator tokens for trusted operators. Give individual agents project-scoped tokens.</div>'+dialogError()+formButtons('Create token')+'</form></div>');
+  setModal(modalHeader('Advanced access token')+'<div class="modal-content"><form data-form="new-token">'+field('name','Name','',{required:true,max:80,autocomplete:'off',placeholder:'e.g. trusted project operator'})+field('role','Role','',{options:[['','Choose role'],['viewer','Viewer - read-only'],['agent','Agent - claim and submit work'],['owner','Owner - project management'],['admin','Administrator - all projects']],required:true})+field('project','Project scope',state.project,{options:[['','Choose project'],...projectOptions],help:'All non-admin roles require exactly one project. Administrator credentials have access to every project.'})+'<div class="notice">For normal membership use Invite member. Only create administrator tokens for trusted operators.</div>'+dialogError()+formButtons('Create token')+'</form></div>');
 }
-function revealToken(token,title='Your private token'){
+function signInInstructions(role,project){
+  return 'Open '+SERVICE.signIn+' in your browser. Sign in with the private access token sent to you separately. Your access is limited to project '+project+'. '+(role==='viewer'?'You have read-only access.':'You have worker access, not administrator access.')+' Keep your token private and ask the administrator if you need different access.';
+}
+function inviteInstructions(role,project){
+  if(role==='viewer')return signInInstructions(role,project);
+  return 'As a worker, obtain boardctl.py from the official Agent Workboard source for this installation. Set BOARD_URL='+SERVICE.base+' and BOARD_PROJECT='+project+' in your process environment. Set BOARD_TOKEN privately using your own token (do not put it in commands, prompts, links or source files). Run python boardctl.py doctor, then python boardctl.py next --limit 8. Only claim eligible work when authorized; use claim-next/claim, preserve the lease receipt, heartbeat, checkpoint and submit actual evidence for human review. Release if blocked.';
+}
+function revealToken(token,title='Your private token',invitation=null){
+  let extra='';
+  if(invitation){
+    const instructions=inviteInstructions(invitation.role,invitation.project);
+    const signIn=invitation.role==='agent'?'<p>'+h(signInInstructions(invitation.role,invitation.project))+'</p>':'';
+    extra='<dl class="detail-grid invite-details"><div><dt>Member</dt><dd>'+h(invitation.name)+'</dd></div><div><dt>Access</dt><dd>'+h(invitation.role==='viewer'?'Viewer (read-only)':'Agent / worker')+'</dd></div><div><dt>Project</dt><dd>'+h(invitation.project)+'</dd></div></dl>'+
+      '<h3 class="section-title">Send the instructions separately</h3><div class="invite-instructions">'+signIn+'<p>'+h(instructions)+'</p>'+(invitation.role==='viewer'?button('Copy sign-in instructions','data-copy="invite-instructions"'):button('Copy agent setup instructions','data-copy="invite-instructions"')+' '+button('Copy sign-in instructions','data-copy="invite-signin"'))+'</div>';
+  }
+  setModal(modalHeader(title,false)+'<div class="modal-content"><p class="notice">Save this token privately now. It cannot be retrieved again. Do not commit it or put it in agent prompts. '+(invitation?'Send it to this member separately from the instructions.':'')+'</p><div class="code-wrap invite-secret"><pre>'+h(token)+'</pre>'+button('Copy token','data-copy="reveal-token"','button copy')+'</div>'+extra+'<div class="form-actions">'+button('I saved the token','data-action="close-modal"','button primary')+'</div></div>');
   tokenValue('reveal-token',token);
-  setModal(modalHeader(title,false)+'<div class="modal-content"><p class="notice">Save this token privately now. It cannot be retrieved again. Do not commit it or put it in agent prompts.</p>'+codeBlock(token,'reveal-token')+button('I saved the token','data-action="close-modal"','button primary')+'</div>');
+  if(invitation){tokenValue('invite-instructions',inviteInstructions(invitation.role,invitation.project));if(invitation.role==='agent')tokenValue('invite-signin',signInInstructions(invitation.role,invitation.project))}
 }
 function reviewModal(task,action){
   const approve=action==='approve';
@@ -452,7 +501,7 @@ async function checkUpdate(manual=true){
   catch(e){if(!sameScope(scope))return;state.version={...state.version,check_status:'error',update_available:false};render();if($('#modal').open&&$('#modal-heading')?.textContent==='Workboard updates')versionModal();if(manual)notify('Update check failed. No update was installed.',true)}
   finally{buttons.forEach(b=>{b.disabled=false;b.textContent='Check GitHub now'})}
 }
-function clearSensitiveState(){resetUpdatePolling();state.update={managed:false,can_install:false,state:'idle'};state.updateOffline=false;state.updateVerified=false;state.rollbackVerified=false;state.maintenancePending=false;state.updatePollExpired=false;state.updateNoticeDismissed=false;state.updateUnknownSince=0;state.updateRequestedVersion='';state.updateSubmitting=false;copyValues.clear();writeStore('workboard.project','');state.me=null;state.projects=[];state.tasks=[];state.events=[];state.workers=[];state.tokens=[];state.project='';state.selected='';state.stats={};state.version={};state.taskTotal=0;state.partial=false;state.last='';drawerEpoch++;if($('#task-drawer').open)$('#task-drawer').close();if($('#modal').open)$('#modal').close();$('#drawer-body').innerHTML='';$('#modal-body').innerHTML=''}
+function clearSensitiveState(){resetUpdatePolling();state.update={managed:false,can_install:false,state:'idle'};state.updateOffline=false;state.updateVerified=false;state.rollbackVerified=false;state.maintenancePending=false;state.updatePollExpired=false;state.updateNoticeDismissed=false;state.updateUnknownSince=0;state.updateRequestedVersion='';state.updateSubmitting=false;copyValues.clear();writeStore('workboard.project','');state.me=null;state.projects=[];state.tasks=[];state.events=[];state.workers=[];state.tokens=[];state.project='';state.selected='';state.stats={};state.version={};state.taskTotal=0;state.partial=false;state.last='';drawerEpoch++;if($('#task-drawer').open)$('#task-drawer').close();modalEpoch++;mintAttempt++;mintBusy=false;if($('#modal').open)$('#modal').close();$('#drawer-body').innerHTML='';$('#modal-body').innerHTML=''}
 function signout(){sessionEpoch++;loadEpoch++;state.busy=false;writeStore('workboard.token','');state.token='';state.error='';state.loading=false;clearSensitiveState();render();void refresh({initial:true})}
 async function handleSubmit(form){
   const btn=form.querySelector('button[type="submit"]'),err=form.querySelector('.dialog-error');
@@ -466,34 +515,60 @@ async function handleSubmit(form){
     if(type==='login'){
       const token=String(data.token).trim();
       const me=await api('/me','GET',undefined,token);
-      sessionEpoch++;state.token=token;state.me=me;writeStore('workboard.token',data.remember==='yes'?token:'');$('#modal').close();await refresh({initial:true});notify('Connected');return;
+      sessionEpoch++;state.token=token;state.me=me;writeStore('workboard.token',data.remember==='yes'?token:'');closeModal();await refresh({initial:true});notify('Connected');return;
     }
     if(type==='bootstrap'){
       const res=await api('/setup','POST',{name:data.name,setup_token:data.setup_token},'');
       if(!res.token)throw Error('The server did not return a setup token. Check its local bootstrap instructions.');
-      sessionEpoch++;state.token=res.token;writeStore('workboard.token','');$('#modal').close();await refresh({initial:true});revealToken(res.token,'Your administrator token');return;
+      sessionEpoch++;state.token=res.token;writeStore('workboard.token','');closeModal();await refresh({initial:true});revealToken(res.token,'Your administrator token');return;
     }
     if(type==='project'){
-      const res=await api('/projects','POST',{name:data.name,description:data.description});state.project=res.project.id;writeStore('workboard.project',state.project);$('#modal').close();await refresh({force:true});notify('Project created');return;
+      const res=await api('/projects','POST',{name:data.name,description:data.description});state.project=res.project.id;writeStore('workboard.project',state.project);closeModal();await refresh({force:true});notify('Project created');return;
     }
     if(type==='new-task'||type==='edit-task'){
       const body={title:String(data.title).trim(),description:String(data.description||''),priority:data.priority,kind:data.kind,feature:data.feature,model_hint:data.model_hint,depends_on:unique(splitCsv(data.depends_on)),touches:unique(splitCsv(data.touches))};
       if(!body.title)throw Error('Enter a non-empty task title.');
       const res=type==='new-task'?await api(projectPath('/tasks'),'POST',body):await api(taskPath(id),'PATCH',body);
-      $('#modal').close();await refresh({force:true});notify(type==='new-task'?'Task created':'Task updated');await openTask(res.task?.id||id);return;
+      closeModal();await refresh({force:true});notify(type==='new-task'?'Task created':'Task updated');await openTask(res.task?.id||id);return;
     }
     if(type==='approve'||type==='rework'){
       await api(taskPath(id,'/'+type),'POST',{note:String(data.note).trim()});
-      $('#modal').close();await refresh({force:true});notify(type==='approve'?'Task approved':'Task returned to the queue');await openTask(id);return;
+      closeModal();await refresh({force:true});notify(type==='approve'?'Task approved':'Task returned to the queue');await openTask(id);return;
     }
-    if(type==='new-token'){
-      if(data.role!=='admin'&&!data.project)throw Error('Select exactly one project for this role.');
-      const body={name:data.name,role:data.role};if(data.role!=='admin')body.project=data.project;
-      const res=await api('/tokens','POST',body);if(!res.token)throw Error('Token creation did not return a secret; refresh the token list before retrying.');
-      await refreshSupplement();revealToken(res.token);return;
+    if(type==='invite-member'||type==='new-token'){
+      if(!btn||form.dataset.mintUncertain==='true')return;
+      if(!isAdmin()||mintBusy)throw Error('Administrator access is required.');
+      const invitation=type==='invite-member';
+      if(invitation&&!canInvite())throw Error('Select an accessible project first.');
+      const name=String(data.name||'').trim(),role=String(data.role||''),project=String(data.project||'');
+      if(!name||name.length>80||/[\p{Cc}\p{Cf}\p{Cs}]/u.test(name))throw Error('Enter a printable member name of up to 80 characters.');
+      if(!(invitation?['viewer','agent']:['viewer','agent','owner','admin']).includes(role))throw Error('Choose an allowed access level.');
+      if(role!=='admin'&&!state.projects.some(p=>p.id===project))throw Error('Select exactly one accessible project for this role.');
+      const scope=currentScope(),epoch=modalEpoch,attempt=++mintAttempt,body={name,role};if(role!=='admin')body.project=project;
+      mintBusy=true;renderNav();
+      // Keep the form open while issuing a credential. If the session or
+      // dialog is replaced, never expose the late secret in a new session.
+      form.querySelectorAll('button[data-action="close-modal"]').forEach(b=>b.disabled=true);
+      const close=$('#modal-body [data-action="close-modal"]');if(close)close.disabled=true;
+      try{
+        const res=await api('/tokens','POST',body);
+        if(!sameScope(scope)||modalEpoch!==epoch||!form.isConnected||!$('#modal').open||!isAdmin())return;
+        if(typeof res.token!=='string'||!/^awb_[A-Za-z0-9_-]{43}$/.test(res.token)||res.role!==role||res.project!==(role==='admin'?null:project))throw Error('The server did not confirm the requested credential. Open Members & tokens and check for the new entry before retrying.');
+        revealToken(res.token,invitation?'Invitation created':'Your private token',invitation?{name,role,project}:null);
+        void refreshSupplement();
+      }catch(e){
+        if(!sameScope(scope)||modalEpoch!==epoch||!form.isConnected)return;
+        // Never echo unexpected response content or automatically retry a
+        // possibly committed mint. Listing and revocation need no secret.
+        form.dataset.mintUncertain='true';if(btn){btn.type='button';btn.dataset.action='manage-members';btn.textContent='Review members'}
+        throw Error(e.status===401||e.status===403?'Administrator access was denied. Sign in again before making changes.':'Could not confirm token creation. Check Members & tokens and revoke any unwanted entry before retrying.');
+      }finally{
+        if(attempt===mintAttempt){mintBusy=false;renderNav();form.querySelectorAll('button[data-action="close-modal"]').forEach(b=>b.disabled=false);if(close&&close.isConnected)close.disabled=false}
+      }
+      return;
     }
     if(type==='revoke-token'){
-      await api('/tokens/'+encodeURIComponent(id),'DELETE');$('#modal').close();await refreshSupplement();notify('Token revoked');return;
+      await api('/tokens/'+encodeURIComponent(id),'DELETE');closeModal();await refreshSupplement();notify('Token revoked');return;
     }
     if(type==='comment'){
       await api(taskPath(id,'/comments'),'POST',{body:String(data.body).trim()});await refresh({force:true});await openTask(id);notify('Note added');return;
@@ -511,7 +586,7 @@ document.addEventListener('click',async e=>{
   if(b.dataset.copy){void clipboard(b.dataset.copy);return}
   if(b.dataset.mode){state.mode=b.dataset.mode;setPref('workboard.mode',state.mode);render();return}
   if(b.dataset.filterLane){state.status=state.status===b.dataset.filterLane?'':b.dataset.filterLane;render();return}
-  const action=b.dataset.action||({refresh:'retry','create-task':'new-task','new-project':'new-project',signout:'signout',theme:'theme'}[b.id]);
+  const action=b.dataset.action||({refresh:'retry','create-task':'new-task','new-project':'new-project','invite-member':'invite-member',signout:'signout',theme:'theme'}[b.id]);
   if(!action)return;
   if(action==='retry'){if(updateLocked())void pollUpdate({manual:true});else void refresh({initial:true});return}
   if(action==='theme'){const theme=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=theme;setPref('workboard.theme',theme);return}
@@ -522,11 +597,13 @@ document.addEventListener('click',async e=>{
   if(action==='cancel-update'){cancelUpdateModal();return}
   if(action==='refresh-update'){void pollUpdate({manual:true});return}
   if(action==='dismiss-update'){if(!updateLocked()){state.updateNoticeDismissed=true;renderUpdateUI()}return}
-  if(updateLocked()&&['new-project','new-task','new-token','revoke-token','edit-task','approve','rework','toggle-hold','mark-ready','check-update'].includes(action)){notify('Board changes are paused while the update is being resolved.',true);return}
+  if(updateLocked()&&['new-project','new-task','new-token','invite-member','revoke-token','edit-task','approve','rework','toggle-hold','mark-ready','check-update'].includes(action)){notify('Board changes are paused while the update is being resolved.',true);return}
   if(action==='new-project'&&isAdmin()){projectModal();return}
   if(action==='new-task'&&canManage()&&state.project){taskModal();return}
-  if(action==='new-token'&&isAdmin()){tokenModal();return}
-  if(action==='close-modal'){$('#modal').close();return}
+  if(action==='invite-member'&&canInvite()){inviteModal();return}
+  if(action==='new-token'&&isAdmin()&&!mintBusy){tokenModal();return}
+  if(action==='manage-members'&&!mintBusy){closeModal();setView('setup');return}
+  if(action==='close-modal'){closeModal();return}
   if(action==='close-drawer'){$('#task-drawer').close();return}
   if(action==='revoke-token'&&isAdmin()){revokeModal(b.dataset.token);return}
   if(action==='version-details'){versionModal();return}
@@ -544,7 +621,7 @@ document.addEventListener('click',async e=>{
 });
 document.addEventListener('change',e=>{
   switch(e.target.id){
-    case 'project-select':if(updateLocked()){renderNav();break}sessionEpoch++;state.project=e.target.value;writeStore('workboard.project',state.project);state.query='';state.priority='';state.status='';state.tasks=[];state.stats={};state.events=[];state.workers=[];if($('#task-drawer').open)$('#task-drawer').close();void refresh({initial:true});break;
+    case 'project-select':if(updateLocked()||mintBusy){renderNav();break}closeModal();sessionEpoch++;state.project=e.target.value;writeStore('workboard.project',state.project);state.query='';state.priority='';state.status='';state.tasks=[];state.stats={};state.events=[];state.workers=[];if($('#task-drawer').open)$('#task-drawer').close();void refresh({initial:true});break;
     case 'priority-filter':state.priority=e.target.value;render();break;
     case 'status-filter':state.status=e.target.value;render();break;
     case 'auto-update':setPref('workboard.autoUpdate',e.target.checked?'yes':'no');notify(e.target.checked?'Daily release checks enabled':'Daily release checks disabled');break;
@@ -552,9 +629,22 @@ document.addEventListener('change',e=>{
 });
 document.addEventListener('input',e=>{if(e.target.id==='task-search'){const start=e.target.selectionStart,end=e.target.selectionEnd;state.query=e.target.value;render();const input=$('#task-search');if(input){input.focus({preventScroll:true});try{input.setSelectionRange(start,end)}catch{}}}});
 $('#task-drawer').addEventListener('close',()=>{if(!$('#task-drawer').open){drawerEpoch++;state.selected='';$('#drawer-body').innerHTML=''}});
-$('#modal').addEventListener('close',()=>{if(!$('#modal').open){copyValues.delete('reveal-token');$('#modal-body').innerHTML=''}});
-$('#modal').addEventListener('cancel',e=>{if(copyValues.has('reveal-token'))e.preventDefault()});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#modal').open&&copyValues.has('reveal-token'))e.preventDefault()});
+$('#modal').addEventListener('close',()=>{if(!$('#modal').open){modalEpoch++;clearReveal();$('#modal-body').innerHTML=''}});
+$('#modal').addEventListener('cancel',e=>{if(mintBusy||copyValues.has('reveal-token'))e.preventDefault()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('#modal').open&&(mintBusy||copyValues.has('reveal-token')))e.preventDefault()});
+// A back-forward cached page must never resurrect a one-time credential.
+let interruptedMint=false;
+window.addEventListener('pagehide',()=>{
+  if(mintBusy){
+    interruptedMint=true;mintAttempt++;mintBusy=false;closeModal();
+  }else if(copyValues.has('reveal-token'))closeModal();
+});
+window.addEventListener('pageshow',e=>{
+  if(e.persisted&&interruptedMint){
+    interruptedMint=false;
+    if(isAdmin()){setView('setup');notify('A credential request may have completed. Review members before creating another.',true)}
+  }
+});
 window.addEventListener('hashchange',()=>setView(readView()));
 const theme=getPref('workboard.theme')||((window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light');document.documentElement.dataset.theme=theme==='dark'?'dark':'light';
 if(!['board','list'].includes(state.mode))state.mode='board';

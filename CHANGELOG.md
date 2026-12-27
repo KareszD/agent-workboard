@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.1
+
+- Administrator-only **Invite member** flow from the desktop and mobile
+  toolbar: choose one project, a name, and a least-privilege Viewer or Agent
+  credential. One-time token reveal and separate credential-free sign-in
+  and worker setup instructions.
+- **Members & setup** surfaces active/revoked access, revocation and an
+  explicitly separate advanced credential flow. Existing bearer API and
+  SQLite token hashing are unchanged.
+- Same-origin mount-aware copyable board/CLI URLs, no tokens in URLs,
+  no automatic send or token creation retry, and stale-session protection
+  for asynchronous token issuance.
+
 ## 0.2.0
 
 - Explicitly enrolled native and Docker supervisor for administrator-triggered

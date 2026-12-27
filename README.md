@@ -158,6 +158,38 @@ Remove-Variable secret
 $env:BOARD_PROJECT = 'demo'
 ```
 
+### Invite team members from the board
+
+As a signed-in administrator, open a project and select **Invite member**
+(the top bar, or **Members & setup**). Give the person or worker a name,
+choose exactly one project, and select **Viewer** (read-only, the default)
+or **Agent / worker** (can create tasks, claim work, checkpoint and submit
+evidence for review). Neither can manage members or approve work.
+
+The board returns their unique secret **once**. Copy the token and the
+sign-in or agent setup instructions separately; send the token through a
+private channel. The instructions contain no token. The recipient opens the
+board and signs in with their own token, or sets their scoped token in the
+CLI process environment. Nothing is sent automatically. Never include a
+token in a URL, project prompt, source repository or shared log.
+
+**Members & setup** lists active and revoked access metadata. Revoke a
+member's credential there whenever access should end. A lost token cannot be
+retrieved; revoke it and issue a new one. If creation times out, inspect the
+member list before retrying. Existing Owner/Administrator tokens can still be
+issued via the separate Advanced token flow (administrator only).
+
+For a path-prefixed reverse proxy, expose the service at a trailing-slash
+URL such as `https://work.example/team-board/`. Strip that prefix when
+proxying to Workboard, and rewrite the stock HTML asset paths `/app.js` and
+`/styles.css` to `/team-board/app.js` and `/team-board/styles.css`. The app
+derives the actual same-origin service base from its script path, so copied
+sign-in instructions and `BOARD_URL` use the mounted URL rather than the
+domain root. Forward `/team-board/api/v1/*` to the corresponding stock API
+path. Do not put credentials in the mount URL.
+
+### Issue tokens by CLI
+
 Issue a separate project-scoped token for each worker. The authenticated API
 works in both plain and managed modes; with the administrator credential and
 project environment configured above, use:

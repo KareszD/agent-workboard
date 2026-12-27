@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Redesigned web UI. Grouped sidebar, mobile bottom tab bar with a More sheet,
+  command palette (Ctrl/Cmd+K) and `/` to search the queue.
+- Overview leads with what needs a person, adds a first-run checklist, and
+  moves metric caveats under "About this data".
+- Review inbox shows submitter, summary and evidence with inline Approve and
+  Request rework; the task drawer puts that evidence above the brief and shows
+  an activity timeline where the server provides one.
+- Setup opens with a three-step quickstart. Browser Back and Forward move
+  between views. No schema, API, authentication or update-flow changes.
+
 ## 0.5.5
 
 - Fix manual update checks so an explicit owner/administrator refresh can

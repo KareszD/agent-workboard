@@ -7,40 +7,47 @@
   <meta name="description" content="Workboard — an agent-first project operations board.">
   <title>Workboard</title>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231f7a4d'/%3E%3Cpath d='m9 17 5 5 9-11' fill='none' stroke='white' stroke-width='3.5'/%3E%3C/svg%3E">
   <script defer src="/app.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <div class="shell">
     <aside class="sidebar" aria-label="Workspace navigation">
-      <a class="brand" href="#board" aria-label="Workboard home">
+      <a class="brand" href="#overview" aria-label="Workboard home">
         <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="M7 10.5h8v11H7zM18 7h7v7h-7zM18 17.5h7v7h-7z" fill="currentColor"/><path d="M15 16h3M21.5 14v3.5" stroke="currentColor" stroke-width="2"/></svg></span>
-        <span>workboard<span class="brand-dot">.</span></span>
+        <span class="brand-name">workboard<span class="brand-dot">.</span></span>
       </a>
       <div class="workspace">
         <label for="project-select" class="micro-label">Project</label>
         <div class="project-control"><span class="project-icon" aria-hidden="true">W</span><select id="project-select" aria-label="Active project"><option>Loading workspace…</option></select></div>
         <button id="new-project" class="subtle project-new" type="button" hidden>＋ New project</button>
       </div>
+      <div class="appbar-actions">
+        <button type="button" class="appbar-btn" id="appbar-search" data-action="palette" aria-label="Search or jump to" aria-haspopup="dialog" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" fill="none"/><path d="m16 16 4 4" fill="none"/></svg></button>
+        <button type="button" class="appbar-btn" data-view="settings" id="appbar-account" aria-label="Account and settings" hidden><span class="avatar" id="appbar-avatar" aria-hidden="true">?</span></button>
+      </div>
+      <nav class="navigation" aria-label="Main views">
+        <button type="button" data-view="overview" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5" fill="none"/><rect x="13" y="3" width="8" height="8" rx="1.5" fill="none"/><rect x="3" y="13" width="8" height="8" rx="1.5" fill="none"/><rect x="13" y="13" width="8" height="8" rx="1.5" fill="none"/></svg> Overview</button>
+        <button type="button" data-view="board"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" fill="none"/><path d="M9 4v16m6-16v16" fill="none"/></svg> Work queue <span id="nav-count" class="nav-count"></span></button>
+        <button type="button" data-view="review"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 3h8v3h3v15H5V6h3z" fill="none"/><path d="m8 13 3 3 5-6" fill="none"/></svg> Review inbox <span id="review-count" class="nav-count attention"></span></button>
+      </nav>
       <div class="nav-group">
-        <p class="micro-label">Workspace</p>
-        <nav class="navigation" aria-label="Main views">
-          <button type="button" data-view="overview" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1" fill="none"/><rect x="13" y="3" width="8" height="8" rx="1" fill="none"/><rect x="3" y="13" width="8" height="8" rx="1" fill="none"/><rect x="13" y="13" width="8" height="8" rx="1" fill="none"/></svg> Overview</button>
-          <button type="button" data-view="mission"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 13h5l3-7 4 13 3-6h5" fill="none"/></svg> Mission control</button>
-          <button type="button" data-view="board"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" fill="none"/><path d="M9 4v16m6-16v16" fill="none"/></svg> Work queue <span id="nav-count" class="nav-count"></span></button>
-          <button type="button" data-view="review"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 3h8v3h3v15H5V6h3z" fill="none"/><path d="m8 13 3 3 5-6" fill="none"/></svg> Review inbox <span id="review-count" class="nav-count"></span></button>
-          <button type="button" data-view="workflows"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="9" width="5" height="6" rx="1" fill="none"/><rect x="16" y="3" width="5" height="6" rx="1" fill="none"/><rect x="16" y="15" width="5" height="6" rx="1" fill="none"/><path d="M8 12h4V6h4m-4 6v6h4" fill="none"/></svg> Workflows</button>
-          <button type="button" data-view="oversight"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" fill="none"/><path d="M6 15h3l3-7 3 6h3" fill="none"/></svg> Oversight <span class="ov-notify-dot" id="oversight-unread" hidden></span></button>
+        <p class="micro-label">Fleet</p>
+        <nav class="navigation" aria-label="Fleet">
           <button type="button" data-view="agents"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3" fill="none"/><path d="M12 8V4m-2 0h4m-5 9h.01m6 0h.01M9 17h6" fill="none"/></svg> Agents</button>
+          <button type="button" data-view="mission"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2" fill="none"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4m8.4-8.4a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14" fill="none"/></svg> Mission control</button>
           <button type="button" data-view="activity"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4" fill="none"/></svg> Activity</button>
+          <button type="button" data-view="workflows"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="9" width="5" height="6" rx="1" fill="none"/><rect x="16" y="3" width="5" height="6" rx="1" fill="none"/><rect x="16" y="15" width="5" height="6" rx="1" fill="none"/><path d="M8 12h4V6h4m-4 6v6h4" fill="none"/></svg> Workflows</button>
         </nav>
       </div>
       <div class="nav-group">
         <p class="micro-label">Manage</p>
         <nav class="navigation" aria-label="Configuration">
+          <button type="button" data-view="oversight"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.4 7.7 8 9 4.6-1.3 8-4 8-9V6z" fill="none"/><path d="m9 12 2 2 4-4" fill="none"/></svg> Oversight <span class="ov-notify-dot" id="oversight-unread" role="img" hidden></span></button>
           <button type="button" data-view="setup"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18" fill="none"/></svg> <span id="setup-nav-label">Agent setup</span></button>
-          <button type="button" data-view="member" id="member-nav" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3" fill="none"/><path d="M5 21v-2a7 7 0 0 1 14 0v2" fill="none"/></svg> My workspace</button>
-          <button type="button" data-view="settings" id="settings-nav" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2" fill="none"/></svg> Settings</button>
+          <button type="button" data-view="member" id="member-nav" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5" fill="none"/><path d="M5 21v-1a7 7 0 0 1 14 0v1" fill="none"/></svg> My workspace</button>
+          <button type="button" data-view="settings" id="settings-nav" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h10m4 0h2M4 17h2m4 0h10" fill="none"/><circle cx="16" cy="7" r="2" fill="none"/><circle cx="8" cy="17" r="2" fill="none"/></svg> Settings</button>
         </nav>
       </div>
       <div class="sidebar-footer">
@@ -52,9 +59,10 @@
         </div>
       </div>
     </aside>
-    <main class="main" id="main">
+    <main class="main" id="main" tabindex="-1">
       <header class="topbar">
         <div class="breadcrumbs"><span id="workspace-name">Workspace</span><span aria-hidden="true">/</span><strong id="breadcrumb-view">Overview</strong></div>
+        <button type="button" class="search-trigger" id="open-palette" data-action="palette" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" fill="none"/><path d="m16 16 4 4" fill="none"/></svg><span>Search or jump to…</span><kbd>Ctrl K</kbd></button>
         <div class="top-actions">
           <span class="update-label" id="last-update">Connecting</span>
           <button class="icon-btn" id="refresh" type="button" aria-label="Refresh" title="Refresh"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 7m2-13v6h-6" fill="none"/></svg></button>
@@ -63,12 +71,27 @@
         </div>
       </header>
       <div id="view" class="content" aria-busy="true">
-        <section class="page-heading"><div><p class="eyebrow"><span class="pulse-dot"></span> Operations</p><h1>Overview</h1><p class="description">Loading your workspace…</p></div></section>
+        <section class="page-heading"><div><h1>Overview</h1><p class="description">Loading your workspace…</p></div></section>
         <div class="stats-grid skeleton-grid" aria-hidden="true"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
         <div class="panel loading-panel" role="status">Connecting to Workboard…</div>
       </div>
     </main>
   </div>
+  <nav class="tabbar" id="tabbar" aria-label="Primary" hidden>
+    <button type="button" data-nav="overview"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5" fill="none"/><rect x="13" y="3" width="8" height="8" rx="1.5" fill="none"/><rect x="3" y="13" width="8" height="8" rx="1.5" fill="none"/><rect x="13" y="13" width="8" height="8" rx="1.5" fill="none"/></svg><span>Overview</span></button>
+    <button type="button" data-nav="board"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" fill="none"/><path d="M9 4v16m6-16v16" fill="none"/></svg><span>Queue</span></button>
+    <button type="button" data-nav="review"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 3h8v3h3v15H5V6h3z" fill="none"/><path d="m8 13 3 3 5-6" fill="none"/></svg><span>Review</span><span id="tab-review-count" class="tab-count"></span></button>
+    <button type="button" data-nav="agents"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3" fill="none"/><path d="M12 8V4m-2 0h4m-5 9h.01m6 0h.01M9 17h6" fill="none"/></svg><span>Agents</span></button>
+    <button type="button" id="tab-more" data-action="more" aria-haspopup="dialog"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3" fill="none"/><circle cx="12" cy="12" r="1.3" fill="none"/><circle cx="19" cy="12" r="1.3" fill="none"/></svg><span>More</span></button>
+  </nav>
+  <dialog id="nav-sheet" class="sheet" aria-labelledby="nav-sheet-title"><div id="nav-sheet-body"></div></dialog>
+  <dialog id="palette" class="palette" aria-label="Command palette">
+    <div class="palette-box">
+      <div class="palette-input"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" fill="none"/><path d="m16 16 4 4" fill="none"/></svg><input id="palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-autocomplete="list" aria-label="Search tasks, pages and actions" placeholder="Search tasks, pages and actions…" autocomplete="off" spellcheck="false"><kbd>Esc</kbd></div>
+      <div id="palette-list" role="listbox" aria-label="Results"></div>
+      <p class="palette-hints" aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd> Move</span><span><kbd>Enter</kbd> Open</span><span><kbd>/</kbd> Search the queue</span></p>
+    </div>
+  </dialog>
   <dialog id="task-drawer" class="drawer" aria-labelledby="drawer-heading"><div id="drawer-body" class="drawer-body"></div></dialog>
   <dialog id="modal" class="modal" aria-labelledby="modal-heading"><div id="modal-body" class="modal-body"></div></dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

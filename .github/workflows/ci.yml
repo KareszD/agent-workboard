@@ -28,8 +28,12 @@ jobs:
       - run: python boardctl.py t3 --help
       - run: python boardctl.py runner --help
       - run: python boardctl.py pairing --help
+      - run: python boardctl.py workflow --help
+      - run: python boardctl.py chat --help
+      - run: python boardctl.py event --help
       - run: python -I -B board/mcp.py --help
       - run: python -I -B board/mcp.py --catalog
+      - run: python -c "import board.workflows, board.collaboration"
       - name: Validate optional T3 workflow template (no provider)
         if: matrix.python == '3.13'
         run: node tests/t3_template_smoke.mjs

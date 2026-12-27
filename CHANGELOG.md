@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0
+
+- Versioned reusable workflow DAGs with independent implementation, test,
+  critic and fix steps, plus explicit human approval. Preview, start, hold,
+  resume and review use the existing scoped tasks, claim leases and locks.
+- Structured task discussions, handoffs, mentions and escalation records,
+  with scoped actor identity and durable compact event cursors. Bounded
+  model-free long waits preserve admission and revocation behavior. New
+  deterministic CLI workflow, chat and event commands preserve the same scoped
+  credential, explicit owner confirmation and exact lease proof boundaries.
+- Visual workflow builder, run progress and owner gates, plus task-level
+  collaboration in the browser. Templates do not remotely execute commands,
+  launch providers, automatically reassign work or deliver external mentions.
+- Additive data migration preserving all existing member, credential, session,
+  task and runner data. Built-in templates are read-only definitions; no
+  workflow runs, messages or workers are created on upgrade.
+
 ## 0.3.0
 
 - Explicit member profiles, project-scoped membership grants and one-time

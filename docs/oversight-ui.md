@@ -28,7 +28,7 @@ requirements, Git links and knowledge versions.
 - **Updates** uses the durable compact event feed. Read pages, start at the
   latest cursor explicitly, replay from beginning, or perform a bounded wait
   up to ten seconds. These are model-free reads, not external push
-  notifications, provider activation or arbitrary remote command execution.
+  notifications, provider activation or arbitrary remote command execution. The in-app Board updates card and Oversight navigation badge indicate unread scoped events since this browser's explicitly marked cursor. The cursor is non-secret, stored locally per board, project and identity (not an event ID difference or a global event count). Refresh or use a bounded wait to check for new events; **Mark all seen** stores only the latest cursor actually observed, leaving later events unread. This does not acknowledge individual messages or approve tasks. Review counts and visible owner gates are independent of whether updates have been seen. No external phone push notification or background worker wake is enabled.
 
 ## Reported usage and claim budgets
 

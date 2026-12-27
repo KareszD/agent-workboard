@@ -433,7 +433,7 @@ def _policy_view(board,c,project,principal,now,*,ov=None):
     ov=context(c,project,principal,now) if ov is None else ov
     keys=["*"]
     if board._role(principal) in ("admin","owner"):
-        keys+=sorted((set(ov["policies"])|set(ov["usage"])|set(ov["active"]))-{"*"}) 
+        keys+=sorted((set(ov["policies"])|set(ov["usage"])|set(ov["active"])|set(ov["inherited"]))-{"*"})
     elif board._role(principal)=="agent":
         keys.append(ov["subject"])
         # Stable member view does not disclose predecessor credential IDs.

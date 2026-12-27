@@ -77,6 +77,10 @@ class OversightMemberTest(unittest.TestCase):
         self.ok("PATCH",O+"/policy/"+old["id"],self.admin,{"max_active":1,"daily_reported_tokens":15,"daily_reported_usd_micros":15})
         member=self.adopt(old["token"],"Legacy concurrency member")["member"]
         parent=self.ok("POST",P+"/members/"+member["id"]+"/credentials",self.admin,{})["credential"]
+        stable=next(r for r in self.ok("GET",O+"/policy",self.admin)["subjects"] if r["subject_id"]==member["id"])
+        self.assertIsNone(stable["policy"]["max_active"])
+        self.assertEqual(1,stable["effective_policy"]["max_active"])
+        self.assertEqual(1,stable["inherited_policy_count"])
         a,r1=self.child(parent,"Fixture first inherited")
         b,r2=self.child(parent,"Fixture second inherited")
         tasks=[self.task(parent["token"],"Member scope "+str(i))["id"] for i in range(2)]

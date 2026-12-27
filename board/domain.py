@@ -336,6 +336,8 @@ class Board:
             c.executescript(_SCHEMA)
             from .workflows import WORKFLOW_SCHEMA
             c.executescript(WORKFLOW_SCHEMA)
+            from .collaboration import CHAT_SCHEMA
+            c.executescript(CHAT_SCHEMA)
         finally:
             if self._anchor is None:
                 c.close()
@@ -1737,6 +1739,26 @@ class Board:
             body = {}
         if not isinstance(body, dict):
             raise BoardError(400, "Expected a JSON object")
+        from .collaboration import event_snapshot, fresh_principal, handle_messages, is_message_read, is_message_write
+        if method == "GET" and tail == ["events", "feed"]:
+            return event_snapshot(self, project_id, query, principal)
+        if is_message_read(method, tail):
+            c = self._connect()
+            try:
+                c.execute("PRAGMA query_only=ON")
+                c.execute("BEGIN")
+                self._project(c, project_id)
+                principal = fresh_principal(self, c, project_id, principal)
+                return handle_messages(self, c, project_id, method, tail, query, body, principal, time.time())
+            finally:
+                c.close()
+        if is_message_write(method, tail):
+            # Chat and event pointer commit together, without task expiration,
+            # worker presence updates, new leases or arbitrary task changes.
+            with self._tx() as c:
+                self._project(c, project_id)
+                principal = fresh_principal(self, c, project_id, principal)
+                return handle_messages(self, c, project_id, method, tail, query, body, principal, time.time())
         if tail and tail[0] == "workflows" and (method == "GET" or (method == "POST" and tail == ["workflows", "preview"])):
             # Lists, run inspection and preview are actual read-only snapshots.
             # Do not reap expired leases or touch worker presence.

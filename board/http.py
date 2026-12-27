@@ -486,6 +486,14 @@ class Handler(BaseHTTPRequestHandler):
         body = self.read_body() if method in {"POST", "PATCH", "DELETE"} else {}
         if method == "GET" and len(parts) == 4 and parts[0] == "projects" and parts[2:] == ["agent", "wait"]:
             return self.agent_wait(parts, query)
+        if len(parts) == 4 and parts[0] == "projects" and parts[2:] == ["events", "wait"]:
+            if method != "GET":
+                raise AuthError(405, "event wait requires GET")
+            # A private gateway may bypass its serialization lock only for
+            # this exact, reviewed query-only route. Reject normalized aliases.
+            if urlsplit(self.path).path != f"/api/v1/projects/{parts[1]}/events/wait":
+                raise AuthError(404, "event wait requires the canonical route")
+            return self.event_wait(parts, query)
         # Hold the gate across authentication, domain transactions (including
         # GET expiration/worker updates), replay receipts and the HTTP result.
         # The supervisor ACK can never overlap a user transaction.
@@ -560,6 +568,55 @@ class Handler(BaseHTTPRequestHandler):
                                "timeout" if time.monotonic() >= deadline else None)
                     if outcome:
                         result["outcome"] = outcome
+                        return self.respond(200, result)
+                finally:
+                    gate.lock.release()
+                with self.server.agent_condition:
+                    self.server.agent_condition.wait_for(
+                        lambda: self.server.agent_generation != generation,
+                        timeout=max(0, min(1.0, deadline - time.monotonic())),
+                    )
+        finally:
+            if registered is not None:
+                self.server.unregister_agent_wait(registered)
+
+    def event_wait(self, parts: list[str], query: dict):
+        """Deterministic project event wait shares the agent wait capacity.
+
+        Each iteration has a short auth/gate/read snapshot. No lock or
+        SQL transaction survives sleeping; recheck revocation and maintenance
+        at least every second, plus immediate committed-change notification.
+        """
+        from .collaboration import event_snapshot, feed_parameters
+        gate, board = self.server.update, self.server.board
+        registered = None
+        deadline = None
+        try:
+            while True:
+                with self.server.agent_condition:
+                    generation = self.server.agent_generation
+                if not gate.lock.acquire(timeout=1):
+                    raise AuthError(503, "board busy; retry event wait with backoff")
+                try:
+                    gate.assert_admission("GET", parts)
+                    principal, _ = self.principal()
+                    if principal["role"] not in {"admin", "owner", "agent", "viewer"}:
+                        raise AuthError(403, "project permissions required")
+                    if principal["role"] != "admin" and principal["project"] != parts[1]:
+                        raise AuthError(403, "token is not scoped to this project")
+                    if registered is not None and principal["id"] != registered:
+                        raise AuthError(409, "event identity changed while waiting")
+                    result = event_snapshot(board, parts[1], query, principal, waiting=True)
+                    if registered is None:
+                        _, _, timeout = feed_parameters(query, waiting=True)
+                        deadline = time.monotonic() + timeout
+                        self.server.register_agent_wait(principal["id"])
+                        registered = principal["id"]
+                    draining = gate.claims_paused()
+                    outcome = ("draining" if draining else "events" if result["events"] else
+                               "timeout" if time.monotonic() >= deadline else None)
+                    if outcome:
+                        result.update(outcome=outcome, draining=draining)
                         return self.respond(200, result)
                 finally:
                     gate.lock.release()
@@ -651,7 +708,11 @@ class Handler(BaseHTTPRequestHandler):
         # Member invites/pairing creation return one-time secrets; workflow
         # preview is genuinely read-only. Neither allocates replay receipts.
         workflow_preview = method == "POST" and len(parts) == 4 and parts[0] == "projects" and parts[2:] == ["workflows", "preview"]
-        key = keys[0] if keys and not runner_report and not auth_control and not workflow_preview and method in {"POST", "PATCH", "DELETE"} and parts[:1] == ["projects"] else None
+        # Task messages have a stronger same-transaction message_key receipt.
+        # Do not create a second generic request fence that could get stuck
+        # on a lost response after the message committed.
+        task_message = method == "POST" and len(parts) == 5 and parts[0] == "projects" and parts[2] == "tasks" and parts[4] == "messages"
+        key = keys[0] if keys and not runner_report and not auth_control and not workflow_preview and not task_message and method in {"POST", "PATCH", "DELETE"} and parts[:1] == ["projects"] else None
         agent_action = method == "POST" and len(parts) == 4 and parts[0] == "projects" and parts[2:] in (
             ["agent", "claim"], ["agent", "renew"],
         )

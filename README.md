@@ -56,13 +56,13 @@ not filesystem enforcement.
 Install Docker with a current Compose v2 release. Clone the repository and run:
 
 ```sh
-git clone --branch v0.5.3 https://github.com/KareszD/agent-workboard.git
+git clone --branch v0.5.5 https://github.com/KareszD/agent-workboard.git
 cd agent-workboard
 docker compose up -d --build --wait
 docker compose exec -T board python -m board init --name owner
 ```
 
-Use the published tag you intend to run (this guide corresponds to v0.5.3).
+Use the published tag you intend to run (this guide corresponds to v0.5.5).
 If your Compose lacks the `--wait` flag, upgrade Compose or check the health
 endpoint manually after starting.
 
@@ -214,7 +214,7 @@ machine-token file. Registration, owner approval, local participation and
 provider authorization are separate steps. T3 is optional; a non-T3 member can
 pair a generic CLI machine. Each machine token is independently revocable.
 
-See [My workspace and secure machine pairing](https://github.com/KareszD/agent-workboard/blob/v0.5.3/docs/member-workspace.md)
+See [My workspace and secure machine pairing](https://github.com/KareszD/agent-workboard/blob/v0.5.5/docs/member-workspace.md)
 for exact commands, sharing policy and local consent. Legacy direct credentials
 continue to work under their existing roles; they are not silently migrated or
 enrolled on upgrade. Advanced legacy token operations remain available to an
@@ -363,7 +363,7 @@ available when the project policy permits it. T3 is optional; a non-T3 member
 can register an ordinary CLI runner too. Registered credentials must carry
 their registered runner identity on claims and lease operations.
 
-Read [Runner routing and connections](https://github.com/KareszD/agent-workboard/blob/v0.5.3/docs/runner-routing.md)
+Read [Runner routing and connections](https://github.com/KareszD/agent-workboard/blob/v0.5.5/docs/runner-routing.md)
 for exact registration, heartbeat, approval and routing instructions. Member-owned
 connections are private by default; cross-member sharing requires a board policy
 and matching local consent. Settings
@@ -379,13 +379,13 @@ create its linked tasks atomically; existing opt-in runner routing and file lock
 apply. Hold admission without cancelling active leases, review exact submissions,
 and reopen a selected upstream step plus descendants from a human gate when
 needed. No board action remotely starts a provider or auto-approves work. See
-[Workflow builder and review](https://github.com/KareszD/agent-workboard/blob/v0.5.3/docs/workflow-builder.md). Open a task's **Task conversation**
+[Workflow builder and review](https://github.com/KareszD/agent-workboard/blob/v0.5.5/docs/workflow-builder.md). Open a task's **Task conversation**
 for project-visible discussion, scoped mentions, escalations, advisory decisions
 and acknowledgments; agents may post exact-lease handoffs locally. Activity's
 compact event feed supports durable cursor pages and bounded model-free waits.
-See [structured task conversations and compact event wake](https://github.com/KareszD/agent-workboard/blob/v0.5.3/docs/task-collaboration.md).
+See [structured task conversations and compact event wake](https://github.com/KareszD/agent-workboard/blob/v0.5.5/docs/task-collaboration.md).
 No external notifications or remote worker launches are implied.
-See [workflow, chat and event CLI commands](https://github.com/KareszD/agent-workboard/blob/v0.5.3/docs/collaboration-cli.md) for deterministic local consumers and explicit owner actions.
+See [workflow, chat and event CLI commands](https://github.com/KareszD/agent-workboard/blob/v0.5.5/docs/collaboration-cli.md) for deterministic local consumers and explicit owner actions.
 
 
 ### Oversight and mobile command center
@@ -398,8 +398,8 @@ from optional authenticated Git/CI deliveries. Versioned knowledge packs load
 on demand; mobile controls link review, pause/resume and durable event updates.
 Provider quota and unreported cost remain unknown; inherited member limits
 remain effective across credential rotation. See
-[Oversight workspace](https://github.com/KareszD/agent-workboard/blob/v0.5.3/docs/oversight-ui.md) and
-[capability, budget and evidence CLI](https://github.com/KareszD/agent-workboard/blob/v0.5.3/docs/integrations/oversight-client.md).
+[Oversight workspace](https://github.com/KareszD/agent-workboard/blob/v0.5.5/docs/oversight-ui.md) and
+[capability, budget and evidence CLI](https://github.com/KareszD/agent-workboard/blob/v0.5.5/docs/integrations/oversight-client.md).
 
 
 
@@ -421,7 +421,7 @@ to the existing human review gate.
 - T3 setup and provider authorization are prerequisites. Provider quota or
   charges follow the user's own T3/provider account.
 
-See [connect T3 Code](https://github.com/KareszD/agent-workboard/blob/v0.5.3/docs/t3-code.md) for the [reviewable workflow template](https://github.com/KareszD/agent-workboard/blob/v0.5.3/docs/integrations/t3/agent-workboard.ts),
+See [connect T3 Code](https://github.com/KareszD/agent-workboard/blob/v0.5.5/docs/t3-code.md) for the [reviewable workflow template](https://github.com/KareszD/agent-workboard/blob/v0.5.5/docs/integrations/t3/agent-workboard.ts),
 command examples, dry-run, recovery and limits. The template is also available
 offline via `python boardctl.py t3 template`; printing it does not install it.
 Nothing is installed or
@@ -436,13 +436,13 @@ provider authorization or a live connection. The bundled local stdio MCP
 adapter starts read-only by default and requires an explicitly approved
 scoped environment credential or protected paired token file. The optional
 loopback HTTP adapter is also available for authorized local clients.
-Workboard v0.4.1 introduced [hosted OAuth MCP setup](https://github.com/KareszD/agent-workboard/blob/v0.5.3/docs/integrations/mcp-hosted.md), disabled by default, requiring separately reviewed TLS/proxy configuration,
+Workboard v0.4.1 introduced [hosted OAuth MCP setup](https://github.com/KareszD/agent-workboard/blob/v0.5.5/docs/integrations/mcp-hosted.md), disabled by default, requiring separately reviewed TLS/proxy configuration,
 preregistered client and member consent. v0.5.0 adds separately consented
 conversation and compact event access without widening existing grants. It is
 not a verified ChatGPT or Dot connection, and does not launch or wake an agent. See
-[the member workspace guide](https://github.com/KareszD/agent-workboard/blob/v0.5.3/docs/member-workspace.md)
-and [product roadmap](https://github.com/KareszD/agent-workboard/blob/v0.5.3/docs/roadmap.md)
-for supported and planned capabilities, including the [18-feature acceptance map](https://github.com/KareszD/agent-workboard/blob/v0.5.3/docs/v0.5-acceptance.md).
+[the member workspace guide](https://github.com/KareszD/agent-workboard/blob/v0.5.5/docs/member-workspace.md)
+and [product roadmap](https://github.com/KareszD/agent-workboard/blob/v0.5.5/docs/roadmap.md)
+for supported and planned capabilities, including the [18-feature acceptance map](https://github.com/KareszD/agent-workboard/blob/v0.5.5/docs/v0.5-acceptance.md).
 
 See [AGENTS.md](AGENTS.md) for a concise handoff file that you can point an agent
 at. If the agent is setting up its **own** local instance on an authorized

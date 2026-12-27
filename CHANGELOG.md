@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.5
+
+- Fix manual update checks so an explicit owner/administrator refresh can
+  revalidate the fixed public release after a shared 90-second cooldown,
+  without waiting for the twelve-hour automatic cache. Concurrent taps share
+  one attempt. Ordinary views remain cache-only.
+- Preserve the last known release on failed checks while blocking installation.
+  Truncated or malformed responses and unexpected fetch failures consume the
+  cooldown and invalidate stale update eligibility. No schema changes; managed
+  update verification, maintenance and private compatibility gates are unchanged.
+
 ## 0.5.4
 
 - Add **Mission control**: scoped live board/hook timeline, paged history, worker and lease signals, and 24-hour measured delivery, latency, queue age and reported token/cost coverage.

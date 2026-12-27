@@ -103,6 +103,8 @@ class WorkboardServer(ThreadingHTTPServer):
         # Bounded global pairing redemption budget; no IP address, code or
         # credential is retained in this ephemeral rate limiter.
         self.pairing_attempts: list[float] = []
+        from .mcp_hosted import startup
+        self.hosted_mcp = startup(self, address, db)
         super().__init__(address, Handler)
 
     def admit_pairing_attempt(self):
@@ -751,6 +753,9 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self):
         try:
             parts, query = self.parse_target()
+            if self.server.hosted_mcp is not None and (parts[:1] == [".well-known"] or
+                    parts[:3] in (["api", "v1", "oauth"], ["api", "v1", "mcp"])):
+                return self.server.hosted_mcp.handle(self, parts, query)
             if parts == ["health"]:
                 return self.handle_api(parts, query)
             if parts[:2] == ["api", "v1"]:

@@ -166,11 +166,9 @@ class GrantStore:
         # Revocations retained until grant expiry, then no access can survive.
         db.execute("DELETE FROM oauth_grants WHERE expires<=?", (now,))
 
-    def begin(self, params, *, principal, browser_session_binding):
-        """Begin only after login and explicit project selection.
+    def validate_request(self, params):
+        """Validate registered authorization request before any login prompt.
 
-        Return a short-lived nonce and display-only consent details. The
-        browser must POST the nonce to a CSRF-protected same-origin action.
         """
         required = {"response_type", "client_id", "redirect_uri", "resource", "scope",
                     "state", "code_challenge", "code_challenge_method"}
@@ -184,8 +182,13 @@ class GrantStore:
                 or params["code_challenge_method"] != "S256"
                 or not isinstance(params["code_challenge"], str)
                 or not CHALLENGE.fullmatch(params["code_challenge"])
-                or not isinstance(params["state"], str) or not re.fullmatch(r"[A-Za-z0-9._~-]{16,512}", params["state"])
-                or not isinstance(browser_session_binding, str) or not KEY.fullmatch(browser_session_binding)):
+                or not isinstance(params["state"], str) or not re.fullmatch(r"[A-Za-z0-9._~-]{16,512}", params["state"])):
+            raise OAuthError("invalid_request")
+        return c, scope
+
+    def begin(self, params, *, principal, browser_session_binding):
+        c, scope = self.validate_request(params)
+        if not isinstance(browser_session_binding,str) or not KEY.fullmatch(browser_session_binding):
             raise OAuthError("invalid_request")
         if not self.allowed(principal, scope):
             raise OAuthError("access_denied")
@@ -219,7 +222,11 @@ class GrantStore:
             scope = self.scopes(row["scopes"], c)
             db.execute("DELETE FROM oauth_consent WHERE digest=?", (hash_key(consent_id),))
             result = {"state": row["state"], "iss": self.issuer}
-            if not approve or not self.allowed(principal, scope):
+            count=db.execute("SELECT COUNT(*) FROM oauth_grants WHERE member=? AND project=? AND revoked=0 AND expires>?",(principal.member_id,principal.project,now)).fetchone()[0]
+            total=db.execute("SELECT COUNT(*) FROM oauth_grants WHERE revoked=0 AND expires>?",(now,)).fetchone()[0]
+            if approve and (count>=32 or total>=10000):
+                result["error"]="temporarily_unavailable"
+            elif not approve or not self.allowed(principal, scope):
                 result["error"] = "access_denied"
             else:
                 code, grant = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
@@ -293,6 +300,14 @@ class GrantStore:
         with self.db() as db:
             db.execute("""UPDATE oauth_grants SET revoked=1 WHERE client=? AND id IN
                         (SELECT grant_id FROM oauth_access WHERE digest=?)""", (c.client_id, hash_key(token)))
+
+    def list_member(self, principal):
+        if not self.allowed(principal, (READ,)):
+            raise OAuthError("access_denied")
+        with self.db() as db:
+            rows = db.execute("SELECT id,client,scopes,expires,revoked FROM oauth_grants WHERE member=? AND project=? AND expires>? ORDER BY expires DESC LIMIT 100",
+                              (principal.member_id,principal.project,self.now())).fetchall()
+        return [dict(row) for row in rows]
 
     def revoke_member(self, grant_id, *, principal):
         """Owner UI must verify its browser member/session/CSRF before this call."""

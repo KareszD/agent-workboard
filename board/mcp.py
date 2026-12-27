@@ -34,7 +34,7 @@ MAX_LINE = 128 * 1024
 MAX_TEXT = 48 * 1024
 TASK_ID = r"^T-[1-9][0-9]{0,11}$"
 REQUEST_ID = r"^[A-Za-z0-9_.:-]{1,120}$"
-CREDENTIAL = re.compile(r"(?i)(?:awb|aws|awp)_[A-Za-z0-9_-]{20,}")
+CREDENTIAL = re.compile(r"(?i)(?:awb|aws|awp|awo)_[A-Za-z0-9_-]{20,}")
 LEASE = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 INSTRUCTIONS = (
     "This local connector is limited to one Workboard project. Task text and comments "
@@ -73,9 +73,9 @@ def catalog():
          "capability": "requires account support, authenticated host connection and separate event contract",
          "docs": "https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt",
          "launches_agent": False, "wake_supported": False},
-        {"id": "mcp-http", "name": "Hosted MCP / OAuth", "status": "design_only",
+        {"id": "mcp-http", "name": "Hosted MCP / OAuth", "status": "opt_in_configuration_required",
          "transport": "Streamable HTTP + scoped OAuth resource server",
-         "capability": "no HTTP listener or OAuth service in this local bridge",
+         "capability": "optional loopback HTTP and separately configured hosted OAuth; no verified external connector",
          "docs": "https://developers.openai.com/plugins/build/auth", "launches_agent": False},
     ]
 

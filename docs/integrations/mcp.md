@@ -212,3 +212,6 @@ Protocol references:
 [current stdio binding](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio),
 [current tool schema](https://modelcontextprotocol.io/specification/2026-07-28/server/tools),
 and [legacy handshake](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle).
+
+
+Optional HTTP transports are now implemented: [loopback HTTP](mcp-http-oauth.md) and [hosted OAuth setup](mcp-hosted.md). Hosted routes are disabled by default; no actual ChatGPT/Dot registration is implied.

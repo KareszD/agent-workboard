@@ -1,4 +1,6 @@
-# Loopback Streamable HTTP MCP and hosted OAuth integration contract
+# Loopback Streamable HTTP MCP and original OAuth design notes
+
+The opt-in hosted integration is now implemented separately. See [hosted MCP setup](mcp-hosted.md) for the actual source feature and remaining deployment prerequisites. The design notes below describe the initial isolated grant prototype.
 
 ## Available here: local HTTP adapter
 

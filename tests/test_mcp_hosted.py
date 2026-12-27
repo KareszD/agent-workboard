@@ -1,0 +1,224 @@
+"""Real HTTP OAuth member-session consent and scoped MCP against a disposable board."""
+import base64
+import hashlib
+import http.client
+import json
+import os
+import secrets
+import socket
+import time
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlencode,urlsplit,parse_qs
+
+import boardctl
+from board.http import WorkboardServer
+from board.oauth_grants import READ,WRITE
+from test_mcp import META,INIT,INITIALIZED,req,call,payload
+
+ORIGIN="https://board.example.invalid"
+RESOURCE=ORIGIN+"/api/v1/mcp"
+CLIENT="fixture"
+REDIRECT="https://host.example.invalid/callback"
+ROOT=Path(__file__).resolve().parents[1]
+
+
+class HostedTests(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path=Path(temp.name)/"board.sqlite"
+        env={"BOARD_MCP_HOSTED":"on","BOARD_MCP_PUBLIC_ORIGIN":ORIGIN,"BOARD_BROWSER_ORIGIN":ORIGIN,
+             "BOARD_MCP_CLIENTS_JSON":json.dumps([{"client_id":CLIENT,"redirect_uri":REDIRECT,"label":"Fixture","scopes":[READ,WRITE]}])}
+        self.env=patch.dict(os.environ,env)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.server=WorkboardServer(("127.0.0.1",0),self.path,ROOT/"web")
+        threading.Thread(target=self.server.serve_forever,daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        url=f"http://127.0.0.1:{self.server.server_port}"
+        self.admin=self.server.auth.init("fixture-admin")["token"]
+        self.a=boardctl.Client(url,self.admin,"demo")
+        self.a.request("POST","/account/profile",{"name":"Fixture Admin"})
+        for project in ("demo","other"):
+            self.a.request("POST","/projects",{"id":project,"name":project})
+        self.member=self.invite("demo","Fixture Maker","agent")
+        self.viewer=self.invite("demo","Fixture Reader","viewer")
+        self.other=self.invite("other","Other Maker","agent")
+        self.cookie,self.identity=self.login(self.member["credential"]["token"])
+        self.verifier=secrets.token_urlsafe(32)
+        self.params={"response_type":"code","client_id":CLIENT,"redirect_uri":REDIRECT,"resource":RESOURCE,"scope":READ,
+             "state":secrets.token_urlsafe(24),"code_challenge":base64.urlsafe_b64encode(hashlib.sha256(self.verifier.encode()).digest()).rstrip(b"=").decode(),
+             "code_challenge_method":"S256"}
+
+    def invite(self,project,name,role):
+        return self.a.request("POST",f"/projects/{project}/members",{"name":name,"role":role})[0]
+
+    def request(self,path,body=None,headers=None,method=None,form=False):
+        h={"Host":urlsplit(ORIGIN).netloc}
+        h.update(headers or {})
+        data=None
+        if body is not None:
+            data=urlencode(body) if form else json.dumps(body)
+            h["Content-Type"]="application/x-www-form-urlencoded" if form else "application/json"
+        c=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=10)
+        try:
+            c.request(method or ("POST" if body is not None else "GET"),path,data,h)
+            r=c.getresponse()
+            raw=r.read()
+            value=json.loads(raw) if raw and r.getheader("Content-Type","").startswith("application/json") else raw
+            return r.status,value,dict(r.getheaders())
+        finally:c.close()
+
+    def login(self,token):
+        status,body,h=self.request("/api/v1/session/login",{"remember":False},{"Origin":ORIGIN,"X-Workboard-Browser":"1","Authorization":"Bearer "+token})
+        self.assertEqual(status,200)
+        self.assertIn("Secure",h["Set-Cookie"])
+        return h["Set-Cookie"].split(";")[0],body["me"]["id"]
+
+    def browser(self,path,body=None,**overrides):
+        h={"Cookie":self.cookie,"X-Workboard-Identity":self.identity,"X-Workboard-Browser":"1","Origin":ORIGIN}
+        h.update(overrides)
+        return self.request("/api/v1/oauth/"+path,body,h)
+
+    def begin(self,**params):
+        status,b,_=self.browser("begin",{**self.params,**params})
+        self.assertEqual(status,200,b)
+        return b["consent_id"]
+
+    def code(self,**params):
+        consent=self.begin(**params)
+        status,b,_=self.browser("consent",{"consent_id":consent,"approve":True})
+        self.assertEqual(status,200,b)
+        q=parse_qs(urlsplit(b["redirect"]).query)
+        self.assertEqual(q["iss"],[ORIGIN])
+        self.assertEqual(q["state"],[self.params["state"]])
+        return q["code"][0]
+
+    def exchange(self,code,**kw):
+        return self.request("/api/v1/oauth/token",{"grant_type":"authorization_code","client_id":CLIENT,"code":code,
+              "redirect_uri":REDIRECT,"code_verifier":self.verifier,"resource":RESOURCE,**kw},form=True)
+
+    def token(self,scope=READ):
+        s,b,_=self.exchange(self.code(scope=scope))
+        self.assertEqual(s,200,b)
+        return b["access_token"]
+
+    def rpc(self,msg,token=None,headers=None):
+        h={"Accept":"application/json, text/event-stream"}
+        if token:h["Authorization"]="Bearer "+token
+        params=msg.get("params",{})
+        if "_meta" in params:
+            h.update({"MCP-Protocol-Version":params["_meta"]["io.modelcontextprotocol/protocolVersion"],"Mcp-Method":msg["method"]})
+            if "name" in params:h["Mcp-Name"]=params["name"]
+        h.update(headers or {})
+        return self.request("/api/v1/mcp",msg,h)
+
+    def test_metadata_browser_consent_and_full_write(self):
+        s,b,h=self.request("/.well-known/oauth-protected-resource/api/v1/mcp")
+        self.assertEqual((s,b["resource"]),(200,RESOURCE))
+        s,b,h=self.request("/.well-known/oauth-authorization-server")
+        self.assertEqual(b["authorization_endpoint"],ORIGIN+"/api/v1/oauth/authorize")
+        s,b,h=self.request("/api/v1/oauth/authorize?"+urlencode(self.params))
+        self.assertEqual(s,200); self.assertIn(b"Allow connection",b)
+        s,b,h=self.rpc(req(1,"server/discover",{"_meta":META}))
+        self.assertEqual(s,401); self.assertIn("resource_metadata",h["WWW-Authenticate"])
+        token=self.token(READ+" "+WRITE)
+        s,b,h=self.rpc(req(1,"tools/list",{"_meta":META}),token)
+        self.assertEqual(s,200)
+        names={x["name"] for x in b["result"]["tools"]}
+        self.assertIn("workboard_create_task",names)
+        self.assertNotIn("workboard_checkpoint",names)
+        args={"title":"OAuth card","description":"No provider call","confirm":True,"request_id":"same"}
+        s,b,_=self.rpc(call(2,"workboard_create_task",args,modern=True),token)
+        self.assertFalse(b["result"]["isError"],b)
+        tid=payload(b)["task"]["id"]
+        s,b,_=self.rpc(call(2,"workboard_create_task",args,modern=True),token)
+        self.assertEqual(payload(b)["task"]["id"],tid)
+        s,b,_=self.rpc(call(3,"workboard_create_task",{**args,"title":"different"},modern=True),token)
+        self.assertTrue(b["result"]["isError"])
+        s,b,_=self.rpc(call(4,"workboard_create_task",args,modern=True),token)
+        self.assertEqual(payload(b)["task"]["id"],tid)
+        task=self.a.request("GET","/projects/demo/tasks/"+tid)[0]["task"]
+        self.assertEqual(task["requester"]["member_id"],self.member["member"]["id"])
+        self.assertEqual(self.a.request("GET","/projects/demo/tasks")[0]["total"],1)
+        self.assertNotIn(token,self.path.read_bytes().decode("latin1"))
+        with self.assertRaises(boardctl.BoardError):
+            boardctl.Client(self.a.base,token,"demo").request("GET","/me")
+
+    def test_read_scope_stepup_project_and_member_revocation(self):
+        self.a.request("POST","/projects/other/tasks",{"title":"PRIVATE OTHER MARKER"})
+        token=self.token()
+        s,b,_=self.rpc(call(1,"workboard_list_tasks",modern=True),token)
+        self.assertEqual(s,200);self.assertNotIn("PRIVATE OTHER MARKER",json.dumps(b))
+        s,b,h=self.rpc(call(2,"workboard_create_task",{"title":"x","description":"x","confirm":True,"request_id":"x"},modern=True),token)
+        self.assertEqual(s,403);self.assertIn("insufficient_scope",h["WWW-Authenticate"])
+        s,b,_=self.browser("grants")
+        self.assertEqual(s,200)
+        gid=b["grants"][0]["id"]
+        self.assertEqual(self.browser("revoke-grant",{"grant_id":gid})[0],200)
+        self.assertEqual(self.rpc(call(1,"workboard_status",modern=True),token)[0],401)
+        token=self.token()
+        self.a.request("DELETE","/projects/demo/credentials/"+self.member["credential"]["id"])
+        self.assertEqual(self.rpc(call(1,"workboard_status",modern=True),token)[0],401)
+
+    def test_csrf_pkce_redirect_audience_and_race(self):
+        self.assertEqual(self.browser("begin",self.params,Origin="https://evil.invalid")[0],403)
+        self.assertEqual(self.browser("begin",self.params,**{"X-Workboard-Browser":"0"})[0],403)
+        self.assertEqual(self.browser("begin",{**self.params,"redirect_uri":REDIRECT+"/"})[0],400)
+        self.assertEqual(self.browser("begin",{**self.params,"resource":RESOURCE+"/"})[0],400)
+        self.assertEqual(self.browser("begin",{**self.params,"state":"x"})[0],400)
+        key=self.begin()
+        other_cookie,other_id=self.login(self.other["credential"]["token"])
+        self.assertEqual(self.browser("consent",{"consent_id":key,"approve":True},Cookie=other_cookie,**{"X-Workboard-Identity":other_id})[0],400)
+        self.assertEqual(self.browser("consent",{"consent_id":key,"approve":False})[0],200)
+        self.assertEqual(self.browser("consent",{"consent_id":key,"approve":True})[0],400)
+        code=self.code()
+        self.assertEqual(self.exchange(code,code_verifier=secrets.token_urlsafe(32))[0],400)
+        self.assertEqual(self.exchange(code,resource=RESOURCE+"/")[0],400)
+        outcomes=[]
+        def attempt():outcomes.append(self.exchange(code)[0])
+        ts=[threading.Thread(target=attempt) for _ in range(2)]
+        for t in ts:t.start()
+        for t in ts:t.join()
+        self.assertEqual(sorted(outcomes),[200,400])
+
+    def test_viewer_cannot_grant_write_and_legacy_handshake(self):
+        self.cookie,self.identity=self.login(self.viewer["credential"]["token"])
+        self.assertEqual(self.browser("begin",{**self.params,"scope":READ+" "+WRITE})[0],400)
+        token=self.token()
+        s,b,h=self.rpc(INIT,token)
+        self.assertEqual(s,200)
+        session={"Mcp-Session-Id":h["Mcp-Session-Id"],"MCP-Protocol-Version":"2025-11-25"}
+        self.assertEqual(self.rpc(INITIALIZED,token,session)[0],202)
+        s,b,_=self.rpc(req(2,"tools/list"),token,session)
+        self.assertEqual(s,200)
+        self.assertTrue(all(x["annotations"]["readOnlyHint"] for x in b["result"]["tools"]))
+        self.assertEqual(self.request("/api/v1/oauth/revoke",{"client_id":CLIENT,"token":token},form=True)[0],200)
+        self.assertEqual(self.rpc(req(2,"tools/list"),token,session)[0],401)
+
+    def test_slow_body_does_not_lock_board(self):
+        with socket.create_connection(("127.0.0.1",self.server.server_port),timeout=2) as c:
+            c.sendall(b"POST /api/v1/mcp HTTP/1.1\r\nHost: board.example.invalid\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{")
+            time.sleep(.1)
+            now=time.monotonic()
+            self.assertEqual(self.a.request("GET","/health")[0]["status"],"ok")
+            self.assertLess(time.monotonic()-now,2)
+
+    def test_default_disabled_and_strict_boundary(self):
+        self.assertEqual(self.rpc(call(1,"workboard_status",modern=True),headers={"Host":"evil.invalid"})[0],403)
+        token=self.token()
+        self.assertEqual(self.rpc(call(1,"workboard_status",modern=True),token,{"Cookie":self.cookie})[0],403)
+        self.assertEqual(self.rpc(call(1,"workboard_status",modern=True),token,{"Mcp-Name":"workboard_context"})[0],400)
+        self.assertEqual(self.request("/api/v1/mcp?token=bogus",{},{"Authorization":"Bearer "+token})[0],400)
+        with patch.dict(os.environ,{"BOARD_MCP_HOSTED":"off"}):
+            s=WorkboardServer(("127.0.0.1",0),self.path,ROOT/"web")
+            try:self.assertIsNone(s.hosted_mcp)
+            finally:s.server_close()
+
+
+if __name__=="__main__":unittest.main()

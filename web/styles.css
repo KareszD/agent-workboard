@@ -94,3 +94,20 @@ dialog{background:var(--surface);color:var(--ink);border:1px solid var(--line);p
 /* Browser session settings: same controls for every project role. */
 .settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px;align-items:start}.account-panel{min-width:0}.account-identity{display:flex;align-items:center;gap:12px;margin:17px 0;padding:13px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2)}.account-identity .avatar{width:42px;height:42px;font-size:15px;flex-shrink:0}.account-identity strong{display:block;font-size:16px;overflow-wrap:anywhere}.account-identity p{font-size:12px;color:var(--muted);margin:3px 0 0;overflow-wrap:anywhere}.settings-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}.remember-browser{border:1px solid var(--line);background:var(--surface-2);border-radius:9px;padding:12px;margin:14px 0}.remember-browser input{width:18px;height:18px;flex-shrink:0;margin:1px 0 0}.remember-browser strong{display:block;font-size:13px}.remember-browser small{display:block;color:var(--muted);line-height:1.45;font-weight:450;margin-top:4px}.account-panel .button{min-height:40px}.account-panel .detail-grid dd{overflow-wrap:anywhere}
 @media(max-width:760px){.settings-grid{grid-template-columns:1fr}.settings-actions .button{min-height:44px}.remember-browser{min-height:58px}.account-panel .button{min-height:44px}}
+
+/* Agent-first automation onboarding: narrow layouts preserve readable commands. */
+.autonomy-panel{margin-bottom:15px;min-width:0}
+.autonomy-panel .panel-heading{align-items:flex-start;flex-wrap:wrap}
+.autonomy-flow{margin:17px 0;padding:0;list-style:none;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;counter-reset:workflow}
+.autonomy-flow li{position:relative;min-width:0;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:12px 10px 12px 38px;counter-increment:workflow}
+.autonomy-flow li:before{content:counter(workflow);position:absolute;left:10px;top:11px;width:21px;height:21px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);border-radius:7px;line-height:1;font-size:12px;font-weight:750}
+.autonomy-flow strong,.autonomy-flow span{display:block;overflow-wrap:anywhere}
+.autonomy-flow strong{font-size:13px}.autonomy-flow span{font-size:12px;color:var(--muted)}
+.setup-grid>article{min-width:0}.setup-details{min-width:0;border-top:1px solid var(--line);padding:11px 0;margin-top:8px}
+.setup-details summary{cursor:pointer;font-size:13px;font-weight:680;overflow-wrap:anywhere}
+.setup-details[open] summary{margin-bottom:10px}
+.hook-list{margin:12px 0;display:grid;gap:8px}
+.hook-list>div{padding:10px 11px;background:var(--surface-2);border:1px solid var(--line);border-radius:8px}
+.hook-list dt{font-weight:700;font-size:13px}.hook-list dd{margin:3px 0 0;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+@media(max-width:760px){.autonomy-flow{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:370px){.autonomy-flow{grid-template-columns:1fr}}

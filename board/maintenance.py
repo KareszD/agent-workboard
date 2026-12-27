@@ -216,6 +216,9 @@ class UpdateGate:
             return
         self._write("quiesced.json", {"id": r["id"]})
 
+    def claims_paused(self) -> bool:
+        return bool(self.managed and (self._present("request.json") or self._present("quiesce.json")))
+
     def assert_admission(self, method: str, parts: list[str]):
         if not self.managed:
             return
@@ -226,13 +229,18 @@ class UpdateGate:
             ))
             if not safe_read:
                 raise AuthError(503, "board is paused for a verified update; retry after restart")
-        if (self._present("request.json") or self._present("quiesce.json")) and method == "POST":
+        if self.claims_paused() and method == "POST":
             claim = (
-                len(parts) == 4 and parts[0] == "projects" and parts[2:] == ["tasks", "claim-next"]
+                len(parts) == 4 and parts[0] == "projects" and parts[2:] in (["tasks", "claim-next"], ["agent", "claim"])
                 or len(parts) == 5 and parts[0] == "projects" and parts[2] == "tasks" and parts[4] == "claim"
             )
             if claim:
                 raise AuthError(503, "update queued; new claims are paused until existing workers finish")
+            if len(parts) == 4 and parts[0] == "projects" and parts[2:] == ["agent", "renew"]:
+                # Managed automation stops bounded renewals during drain.
+                # Existing explicit heartbeats, checkpoint/release/submit stay
+                # available so workers can finish or park safely.
+                raise AuthError(503, "update queued; automated renewal paused; finish or checkpoint and release safely")
 
     def status(self, principal: dict) -> dict:
         if not self.managed:

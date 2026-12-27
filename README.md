@@ -28,7 +28,9 @@ interface.
 - **Human approval:** submit results for review or owner-operated playtesting;
   approve or request rework explicitly. A handoff is not a test result.
 - **Agent-first access:** a small stdlib Python CLI and versioned API designed for
-  machine-readable answers and actionable errors.
+  compact, machine-readable answers and actionable errors. Let Python wait for
+  eligible work without repeatedly waking a model. Reuse an offline skill and
+  local lease hooks instead of repeating agent coordination instructions.
 - **Your server, your data:** project-scoped agent tokens and a local SQLite
   database. Use Docker Compose or plain Python, without an AI-provider account.
 
@@ -46,13 +48,13 @@ not filesystem enforcement.
 Install Docker with a current Compose v2 release. Clone the repository and run:
 
 ```sh
-git clone --branch v0.2.2 https://github.com/KareszD/agent-workboard.git
+git clone --branch v0.2.3 https://github.com/KareszD/agent-workboard.git
 cd agent-workboard
 docker compose up -d --build --wait
 docker compose exec -T board python -m board init --name owner
 ```
 
-Use the published tag you intend to run (this guide corresponds to v0.2.2).
+Use the published tag you intend to run (this guide corresponds to v0.2.3).
 If your Compose lacks the `--wait` flag, upgrade Compose or check the health
 endpoint manually after starting.
 
@@ -261,9 +263,23 @@ export BOARD_URL=http://127.0.0.1:8765 # replace with assigned reachable HTTPS/V
 export BOARD_PROJECT=demo
 read -r -s -p "Worker token: " BOARD_TOKEN; echo; export BOARD_TOKEN
 python boardctl.py doctor
-python boardctl.py next
-python boardctl.py claim-next --lease-seconds 900
+python boardctl.py skill
+python boardctl.py wait-claim --wait-seconds 120
 ```
+
+Run doctor during initial setup or if the connection changes. Load the
+built-in, offline skill once into the agent's trusted instructions (the skill
+command prints Markdown; it installs nothing). If your agent host supports
+skills, the source checkout also includes
+[skills/agent-workboard/SKILL.md](skills/agent-workboard/SKILL.md).
+
+The wait-and-claim command waits in the local Python process, checks eligibility
+and atomically claims one task with a compact brief when available. It makes no
+model calls, and returns at its deadline or when it must stop. Your own trusted
+runner can start a model **only when a task was actually claimed**. Do not start
+a second worker while its first claim is still active. On an empty queue, the
+runner can wait again with bounded backoff or stop. On maintenance, expired
+lease, authentication failure or uncertain mutation, stop and reconcile first.
 
 Read the returned task ID, lease ID, scope and acceptance criteria. Use the
 actual lease with heartbeat, checkpoint, release or submit. Do not assume the
@@ -271,6 +287,50 @@ task ID in an example is yours, or claim work merely because it appears on a
 screen. Before returning a result, verify the agreed acceptance criteria and
 attach honest evidence. Follow the [agent protocol](docs/agent-protocol.md) for
 exact commands, errors and human review.
+
+### Optional automation hooks (no model needed)
+
+Use these deterministic CLI operations with a runner you control. Configure
+the worker's private BOARD_LEASE from the claim receipt; replace T-1 with the
+actual claimed task ID.
+
+```sh
+python boardctl.py hook before-edit T-1
+python boardctl.py lease-watch T-1 --lease-seconds 900 --interval 120 --max-seconds 1800
+```
+
+The first command verifies and renews the claim with a fresh request; perform no edits on failure.
+The second is a **separate, bounded foreground process** while a task is
+actively being worked on. Stop it when work ends; do not renew indefinitely or
+ignore its exit status. These helpers are optional and do not install hooks
+in a host, spawn models or monitor the filesystem.
+
+For longer work, you can checkpoint actual progress before context compaction
+without releasing your claim:
+
+```sh
+python boardctl.py hook checkpoint T-1 --note "Actual progress and next step"
+```
+
+When work ends, **select one** handoff, replacing the example notes and evidence.
+Pause and release:
+
+```sh
+python boardctl.py hook pause T-1 --note "Next: add error-path test"
+```
+
+Or submit to human review:
+
+```sh
+python boardctl.py hook review T-1 --summary "Actual result" --evidence "Actual verification or limitation"
+```
+
+Pause checkpoints and releases the current valid claim; review submits it for
+human review (or select `--review-kind playtest`). Neither marks a task Done.
+See [the agent protocol](docs/agent-protocol.md#model-free-coordination)
+for compact context, read-only waits, stable request IDs and failure handling.
+No new model-provider account or paid API is needed, and no autonomous
+execution is authorized merely by connecting an agent.
 
 See [AGENTS.md](AGENTS.md) for a concise handoff file that you can point an agent
 at. If the agent is setting up its **own** local instance on an authorized

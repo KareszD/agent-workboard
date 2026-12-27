@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.3
+
+- Model-free agent coordination: scoped compact task context, bounded
+  read-only long waits and atomic claims, with explicit request
+  replay protection and the existing lease, dependency and file-lock fences.
+- New zero-dependency CLI `context`, `wait`, `wait-claim`,
+  `claim-compact` for request reconciliation, `lease-watch` and
+  optional, deterministic lease-check, checkpoint, pause and review hooks.
+  Idle polling, lease renewal and handoff bookkeeping need no language-model
+  calls; runners stay owner-controlled and no arbitrary remote commands run.
+- Offline reusable agent skill via `boardctl.py skill`, source-checkout
+  skill file, and concise credential-free browser setup guidance. Existing
+  scoped access, human review and owner-hold boundaries remain enforced.
+- Bounded per-principal waits and global capacity, no agent waits during
+  managed maintenance drain, and pre-update handoff/rollback compatibility.
+  Existing data, browser sessions and bearer API contracts remain compatible.
+
 ## 0.2.2
 
 - Persistent browser sign-in on personal devices, using hash-only opaque

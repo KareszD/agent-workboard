@@ -460,15 +460,15 @@ class Board:
         return blocked, bad_deps, locks
 
     def _task_view(self, c: sqlite3.Connection, row: sqlite3.Row,
-                   others: list[sqlite3.Row] | None = None) -> dict:
+                   others: list[sqlite3.Row] | None = None, *, compact: bool = False) -> dict:
         if others is None:
             others = self._rows(c, row["project_id"])
         blocked, bad_deps, locks = self._blocked(row, others)
         notes = [
             dict(n) for n in reversed(c.execute(
                 """SELECT id,actor_id,actor,body,created_at FROM workboard_comments
-                   WHERE project_id=? AND task_id=? ORDER BY id DESC LIMIT 100""",
-                (row["project_id"], row["id"]),
+                   WHERE project_id=? AND task_id=? ORDER BY id DESC LIMIT ?""",
+                (row["project_id"], row["id"], 3 if compact else 100),
             ).fetchall())
         ]
         claim = None
@@ -488,6 +488,26 @@ class Board:
             checkpoint=_decode(row["checkpoint"], None), review_evidence=_decode(row["review_evidence"], None),
             notes=notes,
         )
+        if compact:
+            total = c.execute(
+                "SELECT COUNT(*) FROM workboard_comments WHERE project_id=? AND task_id=?",
+                (row["project_id"], row["id"]),
+            ).fetchone()[0]
+            for note in notes:
+                if len(note["body"]) > 1200:
+                    note["body"] = note["body"][:1200]
+                    note["body_truncated"] = True
+            result["notes_omitted"] = total - len(notes)
+            evidence = result["review_evidence"]
+            if isinstance(evidence, dict) and "evidence" in evidence:
+                # Preserve the complete review summary and decision (including
+                # rework instructions); omit only potentially bulky evidence.
+                evidence = dict(evidence)
+                evidence.pop("evidence")
+                result["review_evidence"] = evidence
+                result["evidence_omitted"] = True
+            else:
+                result["evidence_omitted"] = False
         return result
 
     def _validate_deps(self, c: sqlite3.Connection, project: str, task_id: str, dependencies: list[str]) -> None:
@@ -509,8 +529,8 @@ class Board:
                 visited.add(node)
                 pending.extend(graph.get(node, []))
 
-    def _get_task_result(self, c: sqlite3.Connection, project: str, task_id: str) -> dict:
-        return {"task": self._task_view(c, self._task(c, project, task_id))}
+    def _get_task_result(self, c: sqlite3.Connection, project: str, task_id: str, *, compact: bool = False) -> dict:
+        return {"task": self._task_view(c, self._task(c, project, task_id), compact=compact)}
 
     @staticmethod
     def _task_fields(body: dict) -> dict:
@@ -613,7 +633,7 @@ class Board:
 
 
     def _claim(self, c: sqlite3.Connection, project: str, row: sqlite3.Row,
-               body: dict, principal: dict, now: float) -> dict:
+               body: dict, principal: dict, now: float, *, compact: bool = False) -> dict:
         if row["status"] != "ready":
             raise BoardError(409, f"Task is {row['status']}, not ready")
         blocked, _, _ = self._blocked(row, self._rows(c, project))
@@ -636,12 +656,12 @@ class Board:
         self._touch_worker(c, project, principal, now)
         self._event(c, project, row["id"], "claimed", principal,
                     {"branch": branch, "lease_expires": _iso(expires)}, at)
-        result = self._get_task_result(c, project, row["id"])
+        result = self._get_task_result(c, project, row["id"], compact=compact)
         result.update(lease_id=lease_id, lease_expires=_iso(expires))
         return result
 
     def _claim_next(self, c: sqlite3.Connection, project: str, body: dict,
-                    principal: dict, now: float) -> dict:
+                    principal: dict, now: float, *, compact: bool = False) -> dict:
         self._permit(principal, "admin", "owner", "agent")
         _only(body, {"branch", "lease_seconds", "kind", "model_hint", "priority", "feature"})
         _lease_duration(body)
@@ -656,8 +676,148 @@ class Board:
         for row in rows:
             if row["status"] == "ready" and all(row[k] == v for k, v in filters.items()):
                 if not self._blocked(row, rows)[0]:
-                    return self._claim(c, project, row, body, principal, now)
+                    return self._claim(c, project, row, body, principal, now, compact=compact)
         return {"task": None, "lease_id": None, "lease_expires": None}
+
+    @staticmethod
+    def _agent_filters(query: dict, *, waiting: bool = False) -> dict:
+        keys = {"kind", "model_hint", "priority", "feature"}
+        if waiting:
+            keys |= {"since", "timeout"}
+        if set(query) - keys or any(len(v) != 1 for v in query.values()):
+            raise BoardError(400, "Invalid or ambiguous agent context query")
+        filters = {
+            k: _one_line(query[k][0], k, maximum=120)
+            for k in ("kind", "model_hint", "feature") if k in query
+        }
+        if "priority" in query:
+            filters["priority"] = _priority(query["priority"][0])
+        return {k: v for k, v in filters.items() if v}
+
+    @staticmethod
+    def _agent_cursor(c: sqlite3.Connection, project: str) -> int:
+        return c.execute("SELECT COALESCE(MAX(id),0) FROM workboard_events WHERE project_id=?",
+                         (project,)).fetchone()[0]
+
+    @staticmethod
+    def _agent_marker(c: sqlite3.Connection, project: str, now: float) -> tuple[int, int]:
+        # The expiry count lets a waiter notice elapsed leases without writing
+        # an expiry event. Every actual claim/reap remains a fenced mutation.
+        return (Board._agent_cursor(c, project), c.execute(
+            "SELECT count(*) FROM workboard_tasks WHERE project_id=? AND status='in_progress' AND lease_expires<=?",
+            (project, now),
+        ).fetchone()[0])
+
+    def agent_snapshot(self, project: str, query: dict, principal: dict, *,
+                       waiting: bool = False, previous: tuple[int, int] | None = None) -> tuple[dict | None, tuple[int, int]]:
+        """Read-only scoped context, or cheap marker check for a sleeping worker.
+
+        No task expiry, worker registration, idempotency receipts, or database
+        changes occur here. Expired claims are projected as ready for selection;
+        only a later atomic POST actually reaps and claims them.
+        """
+        project = _slug(project)
+        self._scope(principal, project)
+        self._permit(principal, "admin", "owner", "agent")
+        filters = self._agent_filters(query, waiting=waiting)
+        identity = self._principal_id(principal)
+        c = self._connect()
+        try:
+            # Enforce actual read-only DB operations even if a future helper is
+            # mistakenly changed to write. A coherent SQLite snapshot avoids
+            # returning a cursor ahead of the eligibility information.
+            c.execute("PRAGMA query_only=ON")
+            c.execute("BEGIN")
+            self._project(c, project)
+            now = time.time()
+            marker = self._agent_marker(c, project, now)
+            if marker == previous:
+                return None, marker
+            raw = c.execute(
+                """SELECT id,title,status,priority,kind,feature,model_hint,depends_on,touches,
+                          owner_hold,agent_id,branch,lease_expires,
+                          CASE WHEN agent_id=? AND lease_expires>? THEN checkpoint ELSE NULL END AS checkpoint
+                   FROM workboard_tasks WHERE project_id=? ORDER BY priority,sequence""",
+                (identity, now, project),
+            )
+            rows = []
+            for item in raw:
+                row = dict(item)
+                if row["status"] == "in_progress" and row["lease_expires"] <= now:
+                    row.update(status="ready", agent_id=None, branch=None, lease_expires=None)
+                rows.append(row)
+            active_rows = [r for r in rows if r["status"] == "in_progress"]
+            own = [r for r in active_rows if r["agent_id"] == identity]
+            held_paths = [p for r in active_rows for p in _decode(r["touches"], [])]
+            done_ids = {r["id"] for r in rows if r["status"] == "done"}
+            counts = dict.fromkeys(_STATUSES, 0)
+            matched = dict.fromkeys(_STATUSES, 0)
+            next_task = None
+            for row in rows:
+                counts[row["status"]] += 1
+                if not all(row[k] == v for k, v in filters.items()):
+                    continue
+                matched[row["status"]] += 1
+                if next_task is not None or row["status"] != "ready" or row["owner_hold"]:
+                    continue
+                if not all(d in done_ids for d in _decode(row["depends_on"], [])):
+                    continue
+                if any(_overlap(p, h) for p in _decode(row["touches"], []) for h in held_paths):
+                    continue
+                next_task = {k: row[k] for k in ("id", "title", "kind", "feature", "priority", "model_hint")}
+            active = []
+            for row in own[:8]:
+                checkpoint = _decode(row["checkpoint"], None)
+                if isinstance(checkpoint, dict):
+                    checkpoint = {k: checkpoint[k] for k in ("branch", "commit_sha", "note", "worker", "at")
+                                  if k in checkpoint}
+                    note = checkpoint.get("note")
+                    if isinstance(note, str) and len(note) > 512:
+                        checkpoint["note"] = note[:512]
+                        checkpoint["note_truncated"] = True
+                active.append({"id": row["id"], "title": row["title"], "branch": row["branch"] or "",
+                               "lease_expires": _iso(row["lease_expires"]), "checkpoint": checkpoint})
+            state = ("active" if own else "ready" if next_task else
+                     "review" if matched["review"] or matched["playtest"] else
+                     "blocked" if matched["ready"] or matched["blocked"] else "idle")
+            return {
+                "state": state, "cursor": marker[0], "next_task": None if own else next_task,
+                "active": active, "active_count": len(own), "counts": counts, "matched_counts": matched,
+                "expired_projected": marker[1],
+            }, marker
+        finally:
+            c.close()
+
+    def _agent_claim(self, c: sqlite3.Connection, project: str, body: dict,
+                     principal: dict, now: float) -> dict:
+        self._permit(principal, "admin", "owner", "agent")
+        if c.execute(
+            "SELECT 1 FROM workboard_tasks WHERE project_id=? AND status='in_progress' AND agent_id=? LIMIT 1",
+            (project, self._principal_id(principal)),
+        ).fetchone():
+            raise BoardError(409, "Credential already owns active work; inspect agent context and resume its existing lease")
+        result = self._claim_next(c, project, body, principal, now, compact=True)
+        result["cursor"] = self._agent_cursor(c, project)
+        return result
+
+    def validate_active_receipt(self, project: str, task_id: str, lease_id: str, principal: dict) -> None:
+        """A replay receipt is historical; refuse it when the real fence ended."""
+        project = _slug(project)
+        self._scope(principal, project)
+        self._permit(principal, "admin", "owner", "agent")
+        c = self._connect()
+        try:
+            c.execute("PRAGMA query_only=ON")
+            self._assert_lease(self._task(c, project, task_id), {"lease_id": lease_id}, principal, time.time())
+        finally:
+            c.close()
+
+    def _agent_renew(self, c: sqlite3.Connection, project: str, body: dict,
+                     principal: dict, now: float) -> dict:
+        _only(body, {"id", "lease_id", "lease_seconds"})
+        task_id = _id(body.get("id"))
+        fields = {k: v for k, v in body.items() if k != "id"}
+        return self._lease_action(c, project, task_id, "heartbeat", fields, principal, now, compact=True)
 
     def _assert_lease(self, row: sqlite3.Row, body: dict, principal: dict, now: float) -> None:
         receipt = body.get("lease_id")
@@ -668,7 +828,7 @@ class Board:
             raise BoardError(409, "Lease is expired, revoked or owned by another credential")
 
     def _lease_action(self, c: sqlite3.Connection, project: str, task_id: str,
-                      action: str, body: dict, principal: dict, now: float) -> dict:
+                      action: str, body: dict, principal: dict, now: float, *, compact: bool = False) -> dict:
         self._permit(principal, "admin", "owner", "agent")
         row = self._task(c, project, task_id)
         if action == "claim":
@@ -689,6 +849,8 @@ class Board:
             c.execute("UPDATE workboard_tasks SET lease_expires=?,heartbeat=?,updated_at=? WHERE project_id=? AND id=?",
                       (expires, now, at, project, task_id))
             self._event(c, project, task_id, "heartbeat", principal, {"lease_expires": _iso(expires)}, at)
+            if compact:
+                return {"id": task_id, "lease_expires": _iso(expires), "state": "active"}
             result = self._get_task_result(c, project, task_id)
             result.update(lease_id=row["lease_id"], lease_expires=_iso(expires))
             return result
@@ -834,6 +996,14 @@ class Board:
             return self._stats(c, project)
         if tail == ["workers"] and method == "GET":
             return self._workers(c, project, now)
+        if tail == ["agent", "claim"] and method == "POST":
+            if query:
+                raise BoardError(400, "Agent claim does not accept query parameters")
+            return self._agent_claim(c, project, body, principal, now)
+        if tail == ["agent", "renew"] and method == "POST":
+            if query:
+                raise BoardError(400, "Agent renew does not accept query parameters")
+            return self._agent_renew(c, project, body, principal, now)
         if not tail or tail[0] != "tasks":
             raise BoardError(404, "Route not found")
         if len(tail) == 1:
@@ -872,6 +1042,9 @@ class Board:
     def dispatch(self, method: str, project_id: str, tail: list[str], query: dict[str, list[str]],
                  body: dict, principal: dict) -> dict:
         """Route task-domain operations while maintaining one atomic project transaction."""
+        if method.upper() == "GET" and tail == ["agent", "context"]:
+            result, _ = self.agent_snapshot(project_id, query, principal)
+            return result
         project_id = _slug(project_id)
         self._scope(principal, project_id)
         if body is None:

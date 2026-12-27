@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import __version__
 from .auth import Auth, AuthError, SESSION_RE, SESSION_IDLE
-from .domain import Board, BoardError
+from .domain import Board, BoardError, _number
 from .maintenance import UpdateGate, PROTOCOL as UPDATE_PROTOCOL
 
 MAX_BODY = 1024 * 1024
@@ -97,7 +97,25 @@ class WorkboardServer(ThreadingHTTPServer):
         self.update = UpdateGate(self.board)
         self.web_dir = Path(web_dir).resolve()
         self.connections = threading.BoundedSemaphore(64)
+        self.agent_condition = threading.Condition()
+        self.agent_generation = 0
+        self.agent_waiters: set[str] = set()
         super().__init__(address, Handler)
+
+    def signal_agent_change(self):
+        with self.agent_condition:
+            self.agent_generation += 1
+            self.agent_condition.notify_all()
+
+    def register_agent_wait(self, identity: str):
+        with self.agent_condition:
+            if identity in self.agent_waiters or len(self.agent_waiters) >= 8:
+                raise AuthError(429, "agent wait capacity reached; retry with backoff")
+            self.agent_waiters.add(identity)
+
+    def unregister_agent_wait(self, identity: str):
+        with self.agent_condition:
+            self.agent_waiters.discard(identity)
 
     def serve_forever(self, poll_interval=0.5):
         self.update.start(self.shutdown)
@@ -176,6 +194,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def respond(self, status: int, data: dict, *, set_cookie: str | None = None):
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        self._api_response_status = status
         self.send_response(status)
         self.headers_common("application/json; charset=utf-8", len(payload), auth_challenge=status == 401)
         if set_cookie is not None:
@@ -440,11 +459,91 @@ class Handler(BaseHTTPRequestHandler):
         if method in {"GET", "HEAD"} and (self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length", "0") != "0"):
             raise AuthError(400, "GET and HEAD requests must not carry a body")
         body = self.read_body() if method in {"POST", "PATCH", "DELETE"} else {}
+        if method == "GET" and len(parts) == 4 and parts[0] == "projects" and parts[2:] == ["agent", "wait"]:
+            return self.agent_wait(parts, query)
         # Hold the gate across authentication, domain transactions (including
         # GET expiration/worker updates), replay receipts and the HTTP result.
         # The supervisor ACK can never overlap a user transaction.
-        with self.server.update.lock:
-            return self.handle_api_locked(parts, query, method, body)
+        try:
+            with self.server.update.lock:
+                return self.handle_api_locked(parts, query, method, body)
+        finally:
+            if method in {"POST", "PATCH", "DELETE"} and 200 <= getattr(self, "_api_response_status", 0) < 300:
+                self.server.signal_agent_change()
+
+    @staticmethod
+    def _agent_drain(snapshot: dict, draining: bool) -> dict:
+        result = {**snapshot, "draining": draining}
+        if draining and result["state"] != "active":
+            result.update(state="draining", next_task=None)
+        return result
+
+    def agent_wait(self, parts: list[str], query: dict):
+        """Long poll without occupying the update gate or a DB transaction.
+
+        A readonly marker/snapshot plus a condition notification on committed
+        requests avoids repeated model calls, claim races and receipt churn.
+        Clock-based expiry, revoked credentials and maintenance are rechecked
+        at least every second, even without HTTP write notifications.
+        """
+        gate, board = self.server.update, self.server.board
+        registered = None
+        snapshot = None
+        marker = None
+        since = None
+        deadline = None
+        try:
+            while True:
+                # Take a generation snapshot BEFORE checking the board; a
+                # commit racing between the snapshot and sleeping then wakes
+                # us immediately. Never hold the condition while entering gate.
+                with self.server.agent_condition:
+                    generation = self.server.agent_generation
+                if not gate.lock.acquire(timeout=1):
+                    raise AuthError(503, "board busy; retry agent wait with backoff")
+                try:
+                    gate.assert_admission("GET", parts)
+                    principal, _ = self.principal()
+                    if principal["role"] not in {"admin", "owner", "agent"}:
+                        raise AuthError(403, "agent permissions required")
+                    if principal["role"] != "admin" and principal["project"] != parts[1]:
+                        raise AuthError(403, "token is not scoped to this project")
+                    if registered is None:
+                        # Validate before reserving a wait slot; unauthenticated
+                        # requests cannot consume the dedicated wait capacity.
+                        board._agent_filters(query, waiting=True)
+                        timeout = _number(query.get("timeout", ["10"])[0], "timeout", 0, 10)
+                        since = _number(query["since"][0], "since", 0, 999999999999) if "since" in query else None
+                        deadline = time.monotonic() + timeout
+                        self.server.register_agent_wait(principal["id"])
+                        registered = principal["id"]
+                    elif principal["id"] != registered:
+                        raise AuthError(409, "agent identity changed while waiting")
+                    fresh, new_marker = board.agent_snapshot(parts[1], query, principal, waiting=True, previous=marker)
+                    if fresh is not None:
+                        snapshot, marker = fresh, new_marker
+                    if since is None:
+                        since = snapshot["cursor"]
+                    if since > snapshot["cursor"]:
+                        raise BoardError(400, "since exceeds the current project cursor")
+                    result = self._agent_drain(snapshot, gate.claims_paused())
+                    state = result["state"]
+                    outcome = (state if state in {"ready", "active", "draining"} else
+                               "changed" if snapshot["cursor"] != since else
+                               "timeout" if time.monotonic() >= deadline else None)
+                    if outcome:
+                        result["outcome"] = outcome
+                        return self.respond(200, result)
+                finally:
+                    gate.lock.release()
+                with self.server.agent_condition:
+                    self.server.agent_condition.wait_for(
+                        lambda: self.server.agent_generation != generation,
+                        timeout=max(0, min(1.0, deadline - time.monotonic())),
+                    )
+        finally:
+            if registered is not None:
+                self.server.unregister_agent_wait(registered)
 
     def handle_api_locked(self, parts: list[str], query: dict, method: str, body: dict):
         gate = self.server.update
@@ -481,6 +580,9 @@ class Handler(BaseHTTPRequestHandler):
             raise AuthError(405, "method not allowed")
         if parts == ["me"] and method == "GET" and browser_session is not None:
             return self.respond(200, {**principal, "session": browser_session})
+        if method == "GET" and len(parts) == 4 and parts[0] == "projects" and parts[2:] == ["agent", "context"]:
+            result, _ = self.server.board.agent_snapshot(parts[1], query, principal)
+            return self.respond(200, self._agent_drain(result, gate.claims_paused()))
         # Avoid allocating durable replay slots for unauthorised scopes.
         if parts[:1] == ["projects"] and len(parts) >= 2:
             if principal["role"] != "admin" and principal["project"] != parts[1]:
@@ -493,12 +595,25 @@ class Handler(BaseHTTPRequestHandler):
         if len(keys) > 1:
             raise AuthError(400, "ambiguous Idempotency-Key")
         key = keys[0] if keys and method in {"POST", "PATCH", "DELETE"} and parts[:1] == ["projects"] else None
+        agent_action = method == "POST" and len(parts) == 4 and parts[0] == "projects" and parts[2:] in (
+            ["agent", "claim"], ["agent", "renew"],
+        )
+        if agent_action and key is None:
+            raise AuthError(400, "Idempotency-Key required for agent mutations")
         if key is not None:
             fingerprint = hashlib.sha256(json.dumps([method, parts, query, body], ensure_ascii=False,
                                                       sort_keys=True, separators=(",", ":"),
                                                       allow_nan=False).encode("utf-8")).hexdigest()
             cached = self.server.auth.reserve_request(principal["id"], key, fingerprint)
             if cached:
+                if agent_action and cached[0] == 200:
+                    # Do not let a historical agent claim/renew result imply a
+                    # currently valid fence. Replay cannot renew/recreate it.
+                    data = cached[1]
+                    if parts[3] == "claim" and data.get("task"):
+                        self.server.board.validate_active_receipt(parts[1], data["task"]["id"], data["lease_id"], principal)
+                    elif parts[3] == "renew":
+                        self.server.board.validate_active_receipt(parts[1], body["id"], body["lease_id"], principal)
                 return self.respond(*cached)
         try:
             status, data = self.authorized(method, parts, query, body, principal)

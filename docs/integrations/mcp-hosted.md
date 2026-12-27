@@ -165,4 +165,6 @@ Tests: `python -m unittest discover -s tests -p test_mcp_prefix.py -v`.
 RFC references: https://www.rfc-editor.org/rfc/rfc8414 and
 https://www.rfc-editor.org/rfc/rfc9728.
 
-An exact retry after reconnecting with the same human credential, client and project keeps the same idempotency fence, rather than starting a new write namespace for every short-lived token.
+An exact retry by the same human member, registered client and project keeps the same idempotency fence even after revocation and replacement of the original human credential and an explicit new OAuth consent. Current credentials and scope are always revalidated before replay. Different registered clients, projects or members retain separate namespaces; a changed payload with the same request ID is rejected. The member/project connector receipt quota cannot be reset by token rotation.
+
+OAuth access tokens (`awo_`), authorization codes (`awc_`) and consent transaction secrets (`awq_`) are opaque protocol credentials, not board task text or request keys. Their digests, not plaintext, are stored in the OAuth grant store. Ordinary board APIs reject credential-shaped values in request content and redact them when reading previously imported data; MCP and local T3 boundaries reject dispatch containing them. These checks complement, rather than replace, keeping credentials private.

@@ -19,6 +19,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from .secret_guard import OAUTH_SECRET
 
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 NONCE = re.compile(r"[0-9a-f]{32}\Z")
@@ -253,12 +254,12 @@ def scrub(value: Any, secrets: tuple[str, ...]) -> Any:
         for secret in secrets:
             if secret:
                 value = value.replace(secret, "[REDACTED]")
-        return value
+        return OAUTH_SECRET.sub("[REDACTED]",value)
     if isinstance(value, list):
         return [scrub(v, secrets) for v in value]
     if isinstance(value, dict):
         return {k: scrub(v, secrets) for k, v in value.items()
-                if k not in {"lease_id", "token", "authorization", "worker_id", "actor_id"}}
+                if k not in {"lease_id", "token", "authorization", "worker_id", "actor_id"} and not OAUTH_SECRET.search(k)}
     return value
 
 
@@ -268,7 +269,7 @@ def brief_payload(task: dict, token: str, lease: str) -> dict:
     # Refuse a brief containing known active credentials, even when pasted
     # into a comment or description. Do not silently redact acceptance scope.
     raw = canonical(data).decode("ascii")
-    if any(secret and secret in raw for secret in (token, lease)):
+    if OAUTH_SECRET.search(raw) or any(secret and secret in raw for secret in (token, lease)):
         raise BridgeError("Task brief contains an active credential; remove it from the task before dispatch.", exit_code=4)
     for field, allowed in (
         ("checkpoint", {"note", "branch", "commit_sha", "worker", "at"}),
@@ -305,7 +306,7 @@ def validate_result(value: Any, run_id: str, secrets: tuple[str, ...]) -> dict:
             or not isinstance(commit, str) or (commit and not SHA.fullmatch(commit))):
         raise BridgeError("Completed T3 workflow result is invalid; inspect the actual run.", exit_code=4)
     raw = canonical(value).decode("ascii")
-    if any(secret and secret in raw for secret in secrets):
+    if OAUTH_SECRET.search(raw) or any(secret and secret in raw for secret in secrets):
         raise BridgeError("T3 result contains an active credential; inspect it privately.", exit_code=4)
     import unicodedata
     if any(unicodedata.category(ch) in {"Cc", "Cs"} and ch not in "\r\n\t" for ch in summary):

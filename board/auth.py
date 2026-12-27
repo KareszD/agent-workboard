@@ -12,6 +12,7 @@ import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from .secret_guard import OAUTH_SECRET, scrub_oauth
 
 
 ROLES = {"admin", "owner", "agent", "viewer"}
@@ -50,6 +51,8 @@ def utc_now() -> str:
 def clean_name(name: object) -> str:
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80 or any(unicodedata.category(c) in ("Cc", "Cs", "Cf") for c in name):
         raise AuthError(400, "name must be a non-empty printable string up to 80 characters")
+    if OAUTH_SECRET.search(name):
+        raise AuthError(400,"Use a friendly name, not an OAuth credential")
     return name.strip()
 
 
@@ -68,7 +71,7 @@ def _fields(body: dict, permitted: set[str]) -> None:
 
 def _member_name(value: object) -> str:
     name = clean_name(value)
-    if (name.casefold().startswith(("awb_", "aws_", "awp_", "tok_", "member_", "runner_", "pair_")) or
+    if (name.casefold().startswith(("awb_", "aws_", "awp_", "awo_", "awc_", "awq_", "tok_", "member_", "runner_", "pair_")) or
         re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", name) or
         any(not (unicodedata.category(c)[0] in ("L", "N", "M") or c in " ._-'()") for c in name)):
         raise AuthError(400, "Use a friendly member name, not a credential, path or address")
@@ -78,7 +81,7 @@ def _member_name(value: object) -> str:
 def _machine_label(value: object) -> str:
     label = clean_name(value)
     if (not MACHINE_LABEL_RE.fullmatch(label) or
-        label.casefold().startswith(("awb_", "aws_", "awp_", "tok_", "member_", "runner_", "pair_")) or
+        label.casefold().startswith(("awb_", "aws_", "awp_", "awo_", "awc_", "awq_", "tok_", "member_", "runner_", "pair_")) or
         re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", label)):
         raise AuthError(400, "Use a friendly machine label, not a credential, path or address")
     return label
@@ -857,7 +860,7 @@ class Auth:
             return result
 
     def reserve_request(self, principal: str, key: str, fingerprint: str) -> tuple[int, dict] | None:
-        if not KEY_RE.fullmatch(key):
+        if not KEY_RE.fullmatch(key) or OAUTH_SECRET.search(key):
             raise AuthError(400, "Idempotency-Key must have 1–128 safe characters")
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -878,14 +881,14 @@ class Auth:
             conn.execute("UPDATE request_fences SET status=-1,response=NULL WHERE principal=? AND status>=100 AND created_at<?",
                          (principal, int(time.time()) - 30 * 24 * 3600))
             if conn.execute("SELECT count(*) FROM request_fences WHERE principal=?", (principal,)).fetchone()[0] >= 10000:
-                raise AuthError(429, "idempotency receipt quota reached; ask an administrator to rotate this scoped token")
+                raise AuthError(429, "connector member receipt quota reached; inspect existing requests" if principal.startswith("oauth-member:") else "idempotency receipt quota reached; ask an administrator to rotate this scoped token")
             conn.execute("INSERT INTO request_fences(principal,key,fingerprint,created_at) VALUES(?,?,?,?)",
                          (principal, key, fingerprint, int(time.time())))
             conn.commit()
             return None
 
     def complete_request(self, principal: str, key: str, status: int, response: dict) -> None:
-        payload = json.dumps(response, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        payload = json.dumps(scrub_oauth(response), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         with self.connect() as conn:
             # One writer owns this reservation; avoid changing completed results.
             count = conn.execute(

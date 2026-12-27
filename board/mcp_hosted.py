@@ -408,12 +408,15 @@ class HostedBridge(mcp.Bridge):
         auth=self.h.server.auth
         key=None
         reserved=False
+        # A stable member/project receipt namespace survives replacement of
+        # the human bearer. It is never used for authorization or provenance.
+        fence_principal="oauth-member:"+self.actual["member_id"]+":"+self.project
         try:
             self.h.server.update.assert_admission(method,parts)
             if method=="POST":
                 key="oauth:"+hashlib.sha256(mcp.compact_json([self.grant["client_id"],self.actual["member_id"],self.actual["project"],request_id]).encode()).hexdigest()
                 fingerprint=hashlib.sha256(json.dumps([method,parts,query,body],sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
-                cached=auth.reserve_request(self.actual["id"],key,fingerprint)
+                cached=auth.reserve_request(fence_principal,key,fingerprint)
                 if cached:
                     if cached[0]>=400:
                         raise mcp.ToolFailure("Scoped prior mutation failed.")
@@ -422,9 +425,9 @@ class HostedBridge(mcp.Bridge):
             status,data=self.h.authorized(method,parts,query,body or {},self.actual)
         except (AuthError,BoardError) as e:
             if reserved:
-                auth.complete_request(self.actual["id"],key,e.status,{"error":"Scoped mutation rejected"})
+                auth.complete_request(fence_principal,key,e.status,{"error":"Scoped mutation rejected"})
             raise mcp.ToolFailure("Scoped Workboard operation rejected.") from None
         if reserved:
-            auth.complete_request(self.actual["id"],key,status,data)
+            auth.complete_request(fence_principal,key,status,data)
             self.h.server.signal_agent_change()
         return data

@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import __version__
 from .auth import Auth, AuthError, SESSION_RE, SESSION_IDLE
 from .domain import Board, BoardError, _number
+from .secret_guard import contains_oauth_secret, scrub_oauth
 from .maintenance import UpdateGate, PROTOCOL as UPDATE_PROTOCOL
 
 MAX_BODY = 1024 * 1024
@@ -206,7 +207,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("WWW-Authenticate", 'Bearer realm="agent-workboard"')
 
     def respond(self, status: int, data: dict, *, set_cookie: str | None = None):
-        payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        payload = json.dumps(scrub_oauth(data), ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         self._api_response_status = status
         self.send_response(status)
         self.headers_common("application/json; charset=utf-8", len(payload), auth_challenge=status == 401)
@@ -254,6 +255,8 @@ class Handler(BaseHTTPRequestHandler):
             raise AuthError(400, "invalid JSON body") from None
         if not isinstance(obj, dict):
             raise AuthError(400, "JSON object required")
+        if contains_oauth_secret(obj):
+            raise AuthError(400,"OAuth credentials belong only in the connector authorization flow")
         return obj
 
     def request_origin(self):

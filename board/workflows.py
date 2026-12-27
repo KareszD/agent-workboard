@@ -9,6 +9,7 @@ import sqlite3
 import time
 
 from .domain import BoardError, _bool, _decode, _iso, _json, _number, _one_line, _only, _paths, _priority, _text
+from .secret_guard import OAUTH_SECRET
 
 WORKFLOW_SCHEMA = """
 CREATE TABLE IF NOT EXISTS workboard_workflow_templates (
@@ -247,6 +248,8 @@ def run_request(c,project,body,preview):
     brief=_text(body.get("brief",""),"run brief",maximum=4000)
     key=None if preview else ident(body.get("run_key"),r"[A-Za-z0-9][A-Za-z0-9._-]{7,95}",
                                    "run_key must be an 8-96 character stable local idempotency key")
+    if key is not None and OAUTH_SECRET.search(key):
+        raise BoardError(400,"run_key must not contain OAuth credentials")
     return template,title,brief,key
 
 

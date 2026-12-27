@@ -89,6 +89,8 @@ class PrefixTests(fixture.HostedTests):
     test_metadata_browser_consent_and_full_write=None
     test_read_scope_stepup_project_and_member_revocation=None
     test_slow_body_does_not_lock_board=None
+    test_hosted_replay_survives_revoked_human_credential_and_is_client_scoped=None
+    test_oauth_credentials_rejected_in_ordinary_tasks_chat_labels_and_evidence=None
     test_viewer_cannot_grant_write_and_legacy_handshake=None
 
 

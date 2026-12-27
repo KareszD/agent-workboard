@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass
 from contextlib import contextmanager
 from urllib.parse import urlsplit, urlencode
+from .secret_guard import BOARD_CREDENTIAL
 
 READ = "workboard:read"
 WRITE = "workboard:request"
@@ -41,7 +42,7 @@ def s256(verifier):
 
 
 def HTTPS(uri):
-    if not isinstance(uri, str) or any(ord(c) < 33 or ord(c) > 126 for c in uri):
+    if not isinstance(uri, str) or BOARD_CREDENTIAL.search(uri) or any(ord(c) < 33 or ord(c) > 126 for c in uri):
         raise ValueError("fixed HTTPS URI required")
     p = urlsplit(uri)
     if p.scheme != "https" or not p.hostname or p.username or p.password or p.query or p.fragment:
@@ -81,7 +82,7 @@ class GrantStore:
         self.resource = HTTPS(resource)
         self.clients = {}
         for c in clients:
-            if not ID.fullmatch(c.client_id) or not c.label or len(c.label) > 100 or not c.scopes <= SCOPES or READ not in c.scopes:
+            if not isinstance(c.client_id,str) or not ID.fullmatch(c.client_id) or BOARD_CREDENTIAL.search(c.client_id) or not isinstance(c.label,str) or not c.label or BOARD_CREDENTIAL.search(c.label) or len(c.label) > 100 or not c.scopes <= SCOPES or READ not in c.scopes:
                 raise ValueError("invalid preregistered client")
             HTTPS(c.redirect_uri)
             if c.client_id in self.clients:
@@ -183,7 +184,7 @@ class GrantStore:
                 or params["code_challenge_method"] != "S256"
                 or not isinstance(params["code_challenge"], str)
                 or not CHALLENGE.fullmatch(params["code_challenge"])
-                or not isinstance(params["state"], str) or not re.fullmatch(r"[A-Za-z0-9._~-]{16,512}", params["state"])):
+                or not isinstance(params["state"], str) or BOARD_CREDENTIAL.search(params["state"]) or not re.fullmatch(r"[A-Za-z0-9._~-]{16,512}", params["state"])):
             raise OAuthError("invalid_request")
         return c, scope
 
@@ -194,7 +195,7 @@ class GrantStore:
         if not self.allowed(principal, scope):
             raise OAuthError("access_denied")
         now = self.now()
-        key = secrets.token_urlsafe(32)
+        key = "awq_" + secrets.token_urlsafe(32)
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             self.cleanup(db, now)
@@ -209,7 +210,7 @@ class GrantStore:
                 "project": principal.project, "scopes": sorted(scope), "expires_in": 300}
 
     def consent(self, consent_id, *, principal, browser_session_binding, approve):
-        if not isinstance(consent_id, str) or not KEY.fullmatch(consent_id) or type(approve) is not bool:
+        if not isinstance(consent_id, str) or not consent_id.startswith("awq_") or not KEY.fullmatch(consent_id[4:]) or type(approve) is not bool:
             raise OAuthError("invalid_request")
         if not isinstance(browser_session_binding, str) or not KEY.fullmatch(browser_session_binding):
             raise OAuthError("invalid_request")
@@ -230,7 +231,7 @@ class GrantStore:
             elif not approve or not self.allowed(principal, scope):
                 result["error"] = "access_denied"
             else:
-                code, grant = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+                code, grant = "awc_" + secrets.token_urlsafe(32), secrets.token_urlsafe(32)
                 db.execute("INSERT INTO oauth_grants VALUES(?,?,?,?,?,?,?,?,0)", (
                     grant, c.client_id, principal.member_id, principal.credential_id,
                     principal.project, self.resource, row["scopes"], now+3600))
@@ -250,8 +251,8 @@ class GrantStore:
             raise OAuthError("invalid_request")
         c = self.registered(params["client_id"], params["redirect_uri"])
         if (params["grant_type"] != "authorization_code" or params["resource"] != self.resource
-                or not isinstance(params["code"], str) or not KEY.fullmatch(params["code"])
-                or not isinstance(params["code_verifier"], str) or not UV.fullmatch(params["code_verifier"])):
+                or not isinstance(params["code"], str) or not params["code"].startswith("awc_") or not KEY.fullmatch(params["code"][4:])
+                or not isinstance(params["code_verifier"], str) or BOARD_CREDENTIAL.search(params["code_verifier"]) or not UV.fullmatch(params["code_verifier"])):
             raise OAuthError("invalid_grant")
         now = self.now()
         with self.db() as db:

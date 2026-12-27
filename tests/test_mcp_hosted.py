@@ -32,7 +32,8 @@ class HostedTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path=Path(temp.name)/"board.sqlite"
         env={"BOARD_MCP_HOSTED":"on","BOARD_MCP_PUBLIC_ORIGIN":ORIGIN,"BOARD_BROWSER_ORIGIN":ORIGIN,
-             "BOARD_MCP_CLIENTS_JSON":json.dumps([{"client_id":CLIENT,"redirect_uri":REDIRECT,"label":"Fixture","scopes":[READ,WRITE]}])}
+             "BOARD_MCP_CLIENTS_JSON":json.dumps([{"client_id":CLIENT,"redirect_uri":REDIRECT,"label":"Fixture","scopes":[READ,WRITE]},
+                 {"client_id":"fixture-other","redirect_uri":"https://host.example.invalid/other","label":"Other connector","scopes":[READ,WRITE]}])}
         self.env=patch.dict(os.environ,env)
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -156,6 +157,74 @@ class HostedTests(unittest.TestCase):
         self.assertNotIn(token,self.path.read_bytes().decode("latin1"))
         with self.assertRaises(boardctl.BoardError):
             boardctl.Client(self.a.base,token,"demo").request("GET","/me")
+
+    def test_hosted_replay_survives_revoked_human_credential_and_is_client_scoped(self):
+        token=self.token(READ+" "+WRITE)
+        args={"title":"Original request","description":"Stable member","confirm":True,"request_id":"rotated-receipt"}
+        s,b,_=self.rpc(call(1,"workboard_create_task",args,modern=True),token)
+        self.assertFalse(b["result"]["isError"],b)
+        task=payload(b)["task"]["id"]
+        mid=self.member["member"]["id"]
+        replacement=self.a.request("POST","/projects/demo/members/"+mid+"/credentials",{})[0]["credential"]
+        self.a.request("DELETE","/projects/demo/credentials/"+self.member["credential"]["id"])
+        self.assertEqual(self.rpc(call(1,"workboard_status",modern=True),token)[0],401)
+        self.cookie,self.identity=self.login(replacement["token"])
+        new=self.token(READ+" "+WRITE)
+        s,b,_=self.rpc(call(2,"workboard_create_task",args,modern=True),new)
+        self.assertEqual(task,payload(b)["task"]["id"])
+        s,b,_=self.rpc(call(3,"workboard_create_task",{**args,"title":"Conflict"},modern=True),new)
+        self.assertTrue(b["result"]["isError"])
+        self.assertEqual(self.a.request("GET","/projects/demo/tasks")[0]["total"],1)
+        code=self.code(scope=READ+" "+WRITE,client_id="fixture-other",redirect_uri="https://host.example.invalid/other")
+        s,b,_=self.exchange(code,client_id="fixture-other",redirect_uri="https://host.example.invalid/other")
+        self.assertEqual(s,200,b)
+        distinct=b["access_token"]
+        s,b,_=self.rpc(call(4,"workboard_create_task",args,modern=True),distinct)
+        self.assertNotEqual(task,payload(b)["task"]["id"])
+        self.assertEqual(self.a.request("GET","/projects/demo/tasks")[0]["total"],2)
+
+    def test_oauth_credentials_rejected_in_ordinary_tasks_chat_labels_and_evidence(self):
+        import sqlite3
+        from contextlib import closing
+        token=self.token(READ+" "+WRITE)
+        code=self.code()
+        consent=self.begin()
+        self.assertTrue(token.startswith("awo_"))
+        self.assertTrue(code.startswith("awc_"))
+        self.assertTrue(consent.startswith("awq_"))
+        created=self.a.request("POST","/projects/demo/tasks",{"title":"Synthetic privacy fixture"})[0]["task"]["id"]
+        claim=self.a.request("POST","/projects/demo/tasks/"+created+"/claim",{})[0]["lease_id"]
+        path="/api/v1/projects/demo/tasks/"+created
+        admin={"Authorization":"Bearer "+self.admin}
+        for secret in (token,code,consent):
+            args={"title":"Secret in request","description":"prefix"+secret+"suffix","confirm":True,"request_id":"secret-test"}
+            status,result,_=self.rpc(call(1,"workboard_create_task",args,modern=True),token)
+            self.assertTrue(result["result"]["isError"])
+            for endpoint,body in ((path+"/messages",{"message_key":"secret-message","body":"prefix"+secret}),
+                                 (path+"/comments",{"body":secret}),
+                                 (path+"/submit",{"lease_id":claim,"evidence":{"credential":secret}}),
+                                 ("/api/v1/projects/demo/tasks",{"title":secret}),
+                                 ("/api/v1/projects/demo/pairings",{"label":secret,"kind":"cli"})):
+                status,result,_=self.request(endpoint,body,admin)
+                self.assertEqual(status,400,result)
+                self.assertNotIn(secret,json.dumps(result))
+            self.assertEqual(self.request("/api/v1/projects/demo/tasks",{"title":"No secret"},{**admin,"Idempotency-Key":secret})[0],400)
+        with closing(sqlite3.connect(self.path)) as db:
+            serialized="\n".join(db.iterdump())
+            for secret in (token,code,consent):self.assertNotIn(secret,serialized)
+            # Simulate previously imported untrusted content, not a real leak.
+            db.execute("UPDATE workboard_tasks SET description=? WHERE project_id=? AND id=?",("old "+token+" "+code+" "+consent,"demo",created))
+            db.commit()
+        ordinary=self.a.request("GET","/projects/demo/tasks/"+created)[0]
+        _,result,_=self.rpc(call(3,"workboard_get_task",{"task_id":created},modern=True),token)
+        for secret in (token,code,consent):
+            self.assertNotIn(secret,json.dumps(ordinary))
+            self.assertNotIn(secret,json.dumps(result))
+        self.assertIn("[REDACTED]",json.dumps(ordinary))
+        from board import t3bridge,runnerclient
+        for secret in (token,code,consent):
+            with self.assertRaises(t3bridge.BridgeError):runnerclient.safe_label("x"+secret)
+            with self.assertRaises(t3bridge.BridgeError):t3bridge.brief_payload({"id":"T-1","description":secret},"","")
 
     def test_read_scope_stepup_project_and_member_revocation(self):
         self.a.request("POST","/projects/other/tasks",{"title":"PRIVATE OTHER MARKER"})

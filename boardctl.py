@@ -247,6 +247,7 @@ class Client:
                 detail = detail.replace(self.token, "[REDACTED]")
             if body and isinstance(body.get("lease_id"), str) and body["lease_id"]:
                 detail = detail.replace(body["lease_id"], "[REDACTED]")
+            detail = re.sub(r"(?i)(?:awo_|awc_|awq_)[A-Za-z0-9_-]{20,}","[REDACTED]",detail)
             detail = " ".join(detail.split())[:400]
             code = 4 if e.code == 409 else 5 if e.code in {401, 403} else 1
             if 300 <= e.code < 400:

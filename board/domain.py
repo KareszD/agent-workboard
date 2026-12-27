@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .auth import Auth, AuthError, MEMBER_RE, TOKEN_ID_RE
+from .secret_guard import OAUTH_SECRET, contains_oauth_secret
 
 
 class BoardError(Exception):
@@ -64,6 +65,8 @@ def _text(value: Any, label: str, *, maximum: int, required: bool = False) -> st
     if not isinstance(value, str):
         raise BoardError(400, f"{label} must be a string")
     value = value.strip()
+    if OAUTH_SECRET.search(value):
+        raise BoardError(400, f"{label} must not contain OAuth credentials")
     if required and not value:
         raise BoardError(400, f"{label} is required")
     if len(value) > maximum or any(unicodedata.category(c) in ("Cc", "Cs") and c not in "\r\n\t" for c in value):
@@ -129,6 +132,8 @@ def _paths(value: Any) -> list[str]:
     for raw in value:
         if not isinstance(raw, str) or not raw or len(raw) > 1024 or raw != raw.strip():
             raise BoardError(400, "touches contains invalid path")
+        if OAUTH_SECRET.search(raw):
+            raise BoardError(400,"touches must not contain OAuth credentials")
         normalized = unicodedata.normalize("NFC", raw.replace("\\", "/"))
         if any(unicodedata.category(c) in ("Cc", "Cs", "Cf") for c in normalized):
             raise BoardError(400, "touches path contains control characters")
@@ -175,6 +180,8 @@ def _evidence(value: Any) -> Any:
         encoded = _json(value).encode("utf-8")
     except (ValueError, TypeError, RecursionError, UnicodeEncodeError):
         raise BoardError(400, "Invalid JSON evidence") from None
+    if contains_oauth_secret(value):
+        raise BoardError(400,"Evidence must not contain OAuth credentials")
     if len(encoded) > 16384:
         raise BoardError(400, "Evidence exceeds 16 KiB")
     if not isinstance(value, (str, list, dict)):
@@ -576,7 +583,8 @@ class Board:
     def _safe_runner_label(label: str) -> bool:
         return bool(_RUNNER_LABEL.fullmatch(label) and
                     not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", label) and
-                    not label.casefold().startswith(("awb_", "aws_", "awp_", "tok_", "runner_", "member_", "pair_")))
+                    not OAUTH_SECRET.search(label) and
+                    not label.casefold().startswith(("awb_", "aws_", "awp_", "awo_", "awc_", "awq_", "tok_", "runner_", "member_", "pair_")))
 
     @staticmethod
     def _query_runner(query: dict) -> str | None:

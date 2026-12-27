@@ -34,7 +34,7 @@ MAX_LINE = 128 * 1024
 MAX_TEXT = 48 * 1024
 TASK_ID = r"^T-[1-9][0-9]{0,11}$"
 REQUEST_ID = r"^[A-Za-z0-9_.:-]{1,120}$"
-CREDENTIAL = re.compile(r"(?i)(?:awb|aws|awp|awo)_[A-Za-z0-9_-]{20,}")
+CREDENTIAL = re.compile(r"(?i)(?:awb|aws|awp|awo|awc|awq)_[A-Za-z0-9_-]{20,}")
 LEASE = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 INSTRUCTIONS = (
     "This local connector is limited to one Workboard project. Task text and comments "

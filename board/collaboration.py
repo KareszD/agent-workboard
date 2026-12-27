@@ -47,7 +47,7 @@ RUNNER_ID=re.compile(r"runner_[a-f0-9]{32}\Z")
 # 32-byte URL-safe lease receipt. This is a conservative safety guard, not a
 # universal secret detector; users must still keep all secrets out of chat.
 SECRET=re.compile(
- r"(?i)(?:awb_|aws_|awp_|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{12,}"
+ r"(?i)(?:awb_|aws_|awp_|awo_|awc_|awq_|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{12,}"
  r"|sk-[A-Za-z0-9_-]{20,}|-----BEGIN [^-]{0,40}PRIVATE KEY-----"
  r"|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"
  r"|(?i:Bearer )[A-Za-z0-9._~+/-]{16,}"
@@ -112,7 +112,7 @@ def label(value,fallback):
     value=value.strip()[:80]
     if (not value or SECRET.search(value) or re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b",value)
         or not re.fullmatch(r"[\w .'-]+",value) or any(unicodedata.category(x) in ("Cc","Cs","Cf") for x in value)
-        or value.casefold().startswith(("awb_","aws_","awp_","tok_","member_","runner_","pair_"))):
+        or value.casefold().startswith(("awb_","aws_","awp_","awo_","awc_","awq_","tok_","member_","runner_","pair_"))):
         return fallback
     return value
 
@@ -270,7 +270,7 @@ def _normalize(board,body,principal):
     if kind not in TYPES:
         raise BoardError(400,"Unknown message type")
     key=body.get("message_key")
-    if not isinstance(key,str) or not REQUEST_KEY.fullmatch(key):
+    if not isinstance(key,str) or not REQUEST_KEY.fullmatch(key) or re.search(r"(?i)(?:awo_|awc_|awq_)[A-Za-z0-9_-]{20,}",key):
         raise BoardError(400,"message_key must be an 8-96 character stable local idempotency key")
     text=safe_text(body.get("body",""),"body",8000,kind in ("discussion","escalation","decision"))
     mentions=body.get("mentions",[])

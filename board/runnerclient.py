@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import t3bridge
+from .secret_guard import OAUTH_SECRET
 
 RunnerError = t3bridge.BridgeError
 RUNNER = re.compile(r"runner_[0-9a-f]{32}\Z")
@@ -74,7 +75,7 @@ def safe_label(value):
     # Friendly owner-chosen label, not automatic host/path/IP enumeration.
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}", value):
         raise RunnerError("Runner label must be 1..64 letters, numbers, spaces, dots, dashes or underscores.", exit_code=2)
-    if re.match(r"(?i)^(?:awb|aws|awp|tok)_[A-Za-z0-9_-]+$", value):
+    if OAUTH_SECRET.search(value) or re.match(r"(?i)^(?:awb|aws|awp|awo|awc|awq|tok)_[A-Za-z0-9_-]+$", value):
         raise RunnerError("Use a friendly label, not a credential.", exit_code=2)
     try:
         ipaddress.ip_address(value)

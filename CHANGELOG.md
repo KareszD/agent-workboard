@@ -19,7 +19,8 @@
   (compact task timeline). Both run query-only, redact recognizable credentials
   and lease receipts, and require no schema change.
 - Slim README; deep deployment, backup and managed-update guidance moved to
-  `docs/operations.md`.
+  `docs/operations.md`. Add `docs/design-review.md` and the opt-in Chrome
+  smoke `tests/browser_unslop_smoke.py`.
 
 ## 0.5.5
 

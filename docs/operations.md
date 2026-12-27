@@ -19,7 +19,7 @@ a request to publish its port publicly.
 - Protect your local database, project task content, and worker environment.
 - Run a single application instance per SQLite database on a local disk.
 - No task should be interpreted as permission to execute commands on a worker.
-- Read [SECURITY.md](SECURITY.md) for security boundaries.
+- Read [SECURITY.md](../SECURITY.md) for security boundaries.
 
 Local development defaults are intentionally not an Internet deployment guide.
 The optional `BOARD_SETUP_TOKEN` server setting enables HTTP first-run setup

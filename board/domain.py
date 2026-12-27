@@ -1208,8 +1208,10 @@ class Board:
                     {"fields": [k for k in fields if k != "updated_at"]}, fields["updated_at"])
         return self._get_task_result(c, project, task_id)
 
-    def _list_tasks(self, c: sqlite3.Connection, project: str, query: dict, principal: dict, now: float) -> dict:
-        rows = self._rows(c, project)
+    def _list_tasks(self, c: sqlite3.Connection, project: str, query: dict, principal: dict, now: float,
+                    *, rows=None) -> dict:
+        if rows is None:
+            rows = self._rows(c, project)
         route_ctx = self._route_context(c, project, principal, now, self._query_runner(query))
         status = _q(query, "status")
         if status == "active":
@@ -1604,8 +1606,9 @@ class Board:
         self._event(c, project, task_id, event, principal, {"note": note}, now)
         return self._get_task_result(c, project, task_id)
 
-    def _stats(self, c: sqlite3.Connection, project: str) -> dict:
-        rows = self._rows(c, project)
+    def _stats(self, c: sqlite3.Connection, project: str, *, rows=None) -> dict:
+        if rows is None:
+            rows = self._rows(c, project)
         route_ctx = self._route_context(c, project, None, time.time())
         by_status = dict.fromkeys(_STATUSES, 0)
         ready_unlocked, blocked = 0, 0
@@ -1731,6 +1734,64 @@ class Board:
                         self._event(c, project, task_id, "commented", principal, {"comment_id": comment["id"]})
                         return {**self._get_task_result(c, project, task_id), "comment": comment}
         raise BoardError(404, "Route not found")
+
+    def _hosted_human(self,c,project,principal):
+        """Current scoped human only; OAuth authorization is checked upstream."""
+        self._project(c,project)
+        principal=self._fresh_member_principal(c,principal)
+        self._scope(principal,project)
+        self._permit(principal,"owner","agent","viewer")
+        if principal.get("credential_kind")!="human" or principal.get("project")!=project:
+            raise BoardError(403,"Hosted requests require a scoped human member")
+        return principal
+
+    def hosted_snapshot(self,project,tail,query,principal):
+        """Strictly read-only, with clock expiry projected rather than reaped.
+
+        Hosted MCP is a request/inspection connector, not worker presence.
+        Never route it through the legacy GET expiry/worker transaction.
+        """
+        project=_slug(project)
+        from .workflows import projected_rows
+        c=self._connect()
+        try:
+            c.execute("PRAGMA query_only=ON")
+            c.execute("BEGIN")
+            principal=self._hosted_human(c,project,principal)
+            now=time.time()
+            rows=projected_rows(self,c,project,now)
+            if tail==["stats"] and not query:
+                return self._stats(c,project,rows=rows)
+            if tail==["tasks"]:
+                return self._list_tasks(c,project,query,principal,now,rows=rows)
+            if len(tail)==2 and tail[0]=="tasks" and not query:
+                task_id=_id(tail[1])
+                row=next((r for r in rows if r["id"]==task_id),None)
+                if row is None:
+                    raise BoardError(404,"Task not found")
+                ctx=self._route_context(c,project,principal,now)
+                return {"task":self._task_view(c,row,rows,route_ctx=ctx)}
+            raise BoardError(404,"Hosted snapshot route not found")
+        finally:
+            c.close()
+
+    def hosted_request(self,project,tail,body,principal):
+        """Explicit request-only writes: no worker activation or lease cleanup."""
+        project=_slug(project)
+        if tail==["tasks"]:
+            _only(body,{"title","description","priority","kind","feature","model_hint","depends_on","touches","status"})
+            if body.get("status")!="ready":
+                raise BoardError(400,"Hosted task requests must be ready")
+        elif len(tail)==3 and tail[0]=="tasks" and tail[2]=="comments":
+            _id(tail[1]); _only(body,{"body"})
+        else:
+            raise BoardError(404,"Hosted request route not found")
+        if contains_oauth_secret(body):
+            raise BoardError(400,"Hosted request must not contain OAuth credentials")
+        with self._tx() as c:
+            principal=self._hosted_human(c,project,principal)
+            self._permit(principal,"owner","agent")
+            return self._dispatch(c,"POST",project,tail,{},body,principal,time.time())
 
     def dispatch(self, method: str, project_id: str, tail: list[str], query: dict[str, list[str]],
                  body: dict, principal: dict) -> dict:

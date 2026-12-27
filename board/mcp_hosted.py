@@ -413,6 +413,10 @@ class HostedBridge(mcp.Bridge):
         fence_principal="oauth-member:"+self.actual["member_id"]+":"+self.project
         try:
             self.h.server.update.assert_admission(method,parts)
+            if method=="GET":
+                return self.h.server.board.hosted_snapshot(self.project,parts[2:],query,self.actual)
+            if query:
+                raise AuthError(400,"Hosted requests do not accept mutation query arguments")
             if method=="POST":
                 key="oauth:"+hashlib.sha256(mcp.compact_json([self.grant["client_id"],self.actual["member_id"],self.actual["project"],request_id]).encode()).hexdigest()
                 fingerprint=hashlib.sha256(json.dumps([method,parts,query,body],sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
@@ -422,7 +426,8 @@ class HostedBridge(mcp.Bridge):
                         raise mcp.ToolFailure("Scoped prior mutation failed.")
                     return cached[1]
                 reserved=True
-            status,data=self.h.authorized(method,parts,query,body or {},self.actual)
+            data=self.h.server.board.hosted_request(self.project,parts[2:],body or {},self.actual)
+            status=201 if parts[2:]==["tasks"] else 200
         except (AuthError,BoardError) as e:
             if reserved:
                 auth.complete_request(fence_principal,key,e.status,{"error":"Scoped mutation rejected"})

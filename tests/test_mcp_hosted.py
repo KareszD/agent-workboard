@@ -183,6 +183,35 @@ class HostedTests(unittest.TestCase):
         self.assertNotEqual(task,payload(b)["task"]["id"])
         self.assertEqual(self.a.request("GET","/projects/demo/tasks")[0]["total"],2)
 
+    def test_hosted_reads_project_expiry_without_worker_or_lease_mutation(self):
+        import sqlite3
+        from contextlib import closing
+        token=self.token(READ+" "+WRITE)
+        tid=self.a.request("POST","/projects/demo/tasks",{"title":"Expired lease fixture"})[0]["task"]["id"]
+        self.a.request("POST","/projects/demo/tasks/"+tid+"/claim",{})
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("UPDATE workboard_tasks SET lease_expires=1 WHERE project_id='demo' AND id=?",(tid,))
+            db.commit()
+            before="\n".join(db.iterdump())
+        s,b,_=self.rpc(call(1,"workboard_get_task",{"task_id":tid},modern=True),token)
+        self.assertEqual("ready",payload(b)["task"]["status"])
+        s,b,_=self.rpc(call(2,"workboard_list_tasks",{"status":"ready"},modern=True),token)
+        self.assertEqual(1,payload(b)["total"])
+        s,b,_=self.rpc(call(3,"workboard_status",modern=True),token)
+        self.assertEqual(0,payload(b)["stats"]["active_leases"])
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(before,"\n".join(db.iterdump()))
+        s,b,_=self.rpc(call(4,"workboard_create_task",{"title":"New request","description":"No worker presence","confirm":True,"request_id":"new-request"},modern=True),token)
+        self.assertFalse(b["result"]["isError"],b)
+        created=payload(b)["task"]["id"]
+        s,b,_=self.rpc(call(5,"workboard_comment",{"task_id":created,"body":"Request context","confirm":True,"request_id":"new-comment"},modern=True),token)
+        self.assertFalse(b["result"]["isError"],b)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(("in_progress",1.0),db.execute("SELECT status,lease_expires FROM workboard_tasks WHERE id=? AND project_id='demo'",(tid,)).fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM workboard_workers WHERE project_id='demo' AND id=?",(self.member["credential"]["id"],)).fetchone())
+            self.assertEqual(0,db.execute("SELECT count(*) FROM workboard_events WHERE type='lease_expired'").fetchone()[0])
+            self.assertEqual((self.member["member"]["id"],),db.execute("SELECT member_id FROM workboard_task_requesters WHERE project_id='demo' AND task_id=?",(created,)).fetchone())
+
     def test_oauth_credentials_rejected_in_ordinary_tasks_chat_labels_and_evidence(self):
         import sqlite3
         from contextlib import closing

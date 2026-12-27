@@ -91,6 +91,7 @@ class PrefixTests(fixture.HostedTests):
     test_slow_body_does_not_lock_board=None
     test_hosted_replay_survives_revoked_human_credential_and_is_client_scoped=None
     test_oauth_credentials_rejected_in_ordinary_tasks_chat_labels_and_evidence=None
+    test_hosted_reads_project_expiry_without_worker_or_lease_mutation=None
     test_viewer_cannot_grant_write_and_legacy_handshake=None
 
 

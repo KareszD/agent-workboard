@@ -42,7 +42,8 @@ jobs:
           python boardctl.py event --help
           python -I -B board/mcp.py --help
           python -I -B board/mcp.py --catalog
-          python -c "import board.workflows, board.collaboration"
+          python -I -B board/mcp_http.py --help
+          python -c "import board.workflows, board.collaboration, board.mcp_hosted, board.oauth_grants"
           node tests/t3_template_smoke.mjs
       - name: Build deterministic runtime package
         run: python scripts/build_release.py --tag "$GITHUB_REF_NAME" --output-dir dist
@@ -58,7 +59,8 @@ jobs:
           test "$(docker compose exec -T board id -u)" != 0
           docker compose exec -T board test -f /data/update/.managed-enabled
           python tests/container_session_smoke.py --confirm-disposable-ci --token-file /tmp/board-release-init.json
-          curl --fail --silent http://127.0.0.1:8765/health | python -c "import sys,json; assert json.load(sys.stdin)['setup_required'] is False"
+          curl --fail --silent http://127.0.0.1:8765/health | python -c "import sys,json; d=json.load(sys.stdin); assert d['setup_required'] is False and d['hosted_mcp'] is None"
+          docker compose exec -T board python -c "import os,sqlite3; c=sqlite3.connect(os.environ['BOARD_DB']); assert not any(t=='table' and n.startswith('oauth_') for t,n in c.execute('SELECT type,name FROM sqlite_master'))"
       - name: Stop disposable instance
         if: always()
         run: docker compose down --volumes

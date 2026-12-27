@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.1
+
+- Optional loopback HTTP MCP and opt-in hosted OAuth/MCP routes, with exact
+  registered public client, S256 PKCE, scoped human member consent, revocable
+  grants and short-lived access credentials. Hosted remains disabled by default;
+  upgrading does not start a listener, register a connector or wake a Dot.
+- Hosted reads are query-only and project current lease expiry without reaping;
+  confirmed writes create only ready task requests or comments under the actual
+  requester member. Stable member/project/client replay fences survive human
+  credential replacement; provider launch, claim/renew and owner gates remain
+  unavailable to the hosted connector.
+- Accurate grant authorization and access-token status, secure same-origin
+  consent and revocation, and trusted exact reverse-proxy prefixes. Explicit
+  separate operator deployment is required; installing the release does not
+  establish an external provider connection.
+- OAuth credential format rejection and redaction at ordinary task, evidence,
+  chat, runner, CLI and local agent boundaries. Default disabled managed update
+  and rollback preserve existing data and do not create OAuth tables.
+
 ## 0.4.0
 
 - Versioned reusable workflow DAGs with independent implementation, test,

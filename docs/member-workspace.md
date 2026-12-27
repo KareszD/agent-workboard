@@ -152,8 +152,10 @@ sharing changes.
   [Claude MCP](https://code.claude.com/docs/en/mcp), and
   [T3 tools](https://t3.codes/docs/tools) for host setup.
 - **ChatGPT / Dot:** custom connection availability depends on the app,
-  account and workspace. The local adapter is not a deployed remote OAuth
-  endpoint, automatically installed plugin, or ability to wake a Dot.
+  account and workspace. The local adapter is not a deployed remote OAuth endpoint. The separately
+  available [hosted OAuth MCP](integrations/mcp-hosted.md) is disabled by
+  default and requires reviewed operator deployment and member consent.
+  Neither adapter installs a plugin or can wake a Dot.
   Use only a supported authorized connector. See
   [OpenAI MCP documentation](https://developers.openai.com/learn/docs-mcp).
 - **Custom:** use the scoped API and protocol with trusted code on the

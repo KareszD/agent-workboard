@@ -173,33 +173,23 @@ Run `python -I -B /absolute/workboard/board/mcp.py --catalog` to see the static
 integration availability record. It does not inspect installed providers,
 change their configuration, or claim any remote integration is connected.
 
-## Hosted HTTP and Dot cloud: explicit future deployment boundary
+## Optional hosted HTTP and Dot cloud: explicit deployment boundary
 
-This release contains **no** public MCP HTTP listener, OAuth authorization
-service, remote wake webhook or ChatGPT plugin installation. A ChatGPT cloud
-or Dot connector must use a supported host/account integration. Depending on
-the product and workspace policy, OpenAI documents remote HTTPS MCP and a
-Secure MCP Tunnel for eligible private servers. Neither account entitlement
-nor tunnel provisioning is implied by installing Workboard locally.
+The local stdio process is never directly exposed on a port. Workboard v0.4.1
+includes a separate [loopback HTTP adapter](mcp-http-oauth.md) and opt-in
+[hosted OAuth MCP](mcp-hosted.md), disabled by default. Hosted access requires
+trusted HTTPS proxy setup, an exact preregistered public OAuth client, a scoped
+human member's explicit consent, and independently supported connector-account
+configuration. The current connector exposes query-only inspection and
+confirmed ready task requests/comments; it does not remotely execute work or
+wake agents. No external provider registration or entitlement is implied.
 
-A production hosted adapter should be separately deployed and reviewed:
-
-- Use a maintained MCP SDK implementing Streamable HTTP, current protocol
-  headers, request size/time limits, Origin/Host validation, TLS, and
-  authenticated access. Do not directly expose this stdio process on a port.
-- Use OAuth resource-server metadata and approved client authentication as
-  required by the host. Map the authenticated member/project/scopes to
-  separately provisioned revocable Workboard credentials. Verify audience,
-  issuer, expiration, and authorization on every action; never pass a
-  provider token through or share a global board admin token.
-- Keep tenant/project identity derived from authentication rather than
-  from tool parameters. No unauthenticated task/data enumeration. Redact
-  credentials and sensitive task content from audit/error logs.
-- Require explicit operator consent for any future event delivery or external
-  execution. A board request is not a platform wake or dispatch token.
-  A verified platform event/connector must independently authorize a
-  recipient and provide deduplication/revocation before a remote wake can be
-  described as supported.
+Keep tenant/project identity derived from authentication rather than tool
+parameters. No unauthenticated task enumeration or global administrator token
+sharing. Keep credentials and sensitive task content out of audit/error logs.
+Any future platform event, remote wake or execution must independently verify
+and authorize the recipient, deduplication and revocation; a board request is
+not a platform wake or dispatch token.
 
 Official references for that separate work:
 [OpenAI custom MCP connectors](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt),
@@ -212,6 +202,3 @@ Protocol references:
 [current stdio binding](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio),
 [current tool schema](https://modelcontextprotocol.io/specification/2026-07-28/server/tools),
 and [legacy handshake](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle).
-
-
-Optional HTTP transports are now implemented: [loopback HTTP](mcp-http-oauth.md) and [hosted OAuth setup](mcp-hosted.md). Hosted routes are disabled by default; no actual ChatGPT/Dot registration is implied.

@@ -69,6 +69,21 @@ def snapshot(db: Path, columns: dict[str, tuple[str, ...]] | None = None):
     return result
 
 
+def entire_database(db: Path):
+    """All existing schema and rows, including empty tables; no raw values logged."""
+    with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro",uri=True,timeout=5)) as c:
+        c.execute("BEGIN")
+        schema=tuple(c.execute("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name"))
+        tables={}
+        for kind,name,_,_ in schema:
+            if kind=="table":
+                quoted='"'+name.replace('"','""')+'"'
+                count=len(tuple(c.execute(f'PRAGMA table_info({quoted})')))
+                order=','.join(str(i+1) for i in range(count))
+                tables[name]=tuple(c.execute(f'SELECT * FROM {quoted} ORDER BY {order}'))
+        return schema,tables
+
+
 def compare_snapshot(case: unittest.TestCase, before, db: Path, label: str):
     """Compare exact values, but do not dump raw synthetic tokens or fences in logs."""
     columns = {table: value[0] for table, value in before.items() if table in CORE_TABLES}
@@ -390,8 +405,8 @@ class ManagedUpdateContinuityTests(unittest.TestCase):
         from scripts.build_release import build
         from scripts.supervisor import Supervisor, UpdateError
 
-        old_version = "0.3.0"
-        new_version = "0.4.0"  # synthetic upgrade using this checkout
+        old_version = "0.4.0"
+        new_version = (ROOT / "VERSION").read_text(encoding="ascii").strip()  # synthetic upgrade using this checkout
         with tempfile.TemporaryDirectory(prefix="workboard-update-continuity-") as tmp:
             root = Path(tmp)
             db = root / "data.sqlite3"
@@ -498,6 +513,8 @@ class ManagedUpdateContinuityTests(unittest.TestCase):
                 fixture.release_during_drain("beta")
                 # Fetcher cannot produce candidate until we capture exact drained state.
                 drained = snapshot(db)
+                all_drained = entire_database(db)
+                self.assertFalse(any(name.startswith("oauth_") for name in all_drained[1]))
                 allow_fetch.set()
 
                 expected_state = "rolled_back" if bad_candidate else "completed"
@@ -542,6 +559,9 @@ class ManagedUpdateContinuityTests(unittest.TestCase):
                 integrity(self, db)
                 compare_snapshot(self, drained, backup, "pre-update backup")
                 compare_snapshot(self, drained, db, "live DB after terminal update")
+                self.assertTrue(all_drained == entire_database(backup),"Full disabled-hosted backup changed schema or rows")
+                self.assertTrue(all_drained == entire_database(db),"Disabled-hosted restart changed existing schema or rows")
+                self.assertIsNone(healthy(expected_version).get("hosted_mcp"))
                 fixture.assert_post_restart()
             finally:
                 allow_fetch.set()

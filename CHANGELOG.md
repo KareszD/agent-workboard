@@ -2,9 +2,24 @@
 
 ## Unreleased
 
+- Redesigned web UI around the daily review loop. Grouped sidebar, mobile
+  bottom tab bar with a More sheet, command palette (Ctrl/Cmd+K), `/` to search
+  the queue, and Back/Forward between views.
+- Overview leads with what needs a person (reviews, blocked or held work,
+  expired leases), adds a first-run checklist, and moves metric caveats under
+  "About this data". Counts and agent leases use one consistent model.
+- Review inbox shows submitter, submission time, summary and evidence with
+  inline Approve and Request rework; the task drawer puts evidence above the
+  brief and renders a task activity timeline.
+- Setup opens with a three-step quickstart; legacy tokens, hooks and T3 Code
+  are still available below. Light/dark theme polish, 12px minimum UI text and
+  Activity puts its history before the advanced cursor tools.
 - Add read-only `GET /api/v1/projects/{project}/review` (full submissions
-  awaiting a decision) and `GET .../tasks/{task}/activity` (compact task
-  timeline). No schema changes.
+  awaiting a decision, oldest first) and `GET .../tasks/{task}/activity`
+  (compact task timeline). Both run query-only, redact recognizable credentials
+  and lease receipts, and require no schema change.
+- Slim README; deep deployment, backup and managed-update guidance moved to
+  `docs/operations.md`.
 
 ## 0.5.5
 

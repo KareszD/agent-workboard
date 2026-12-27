@@ -308,8 +308,21 @@ class GitDeliveryTest(unittest.TestCase):
         self.put("request.json",{"id":"synthetic-update","target_version":"0.5.0"})
         self.put("quiesce.json",{"id":"synthetic-update"})
         self.assertEqual(503,self.send(self.workflow())[0])
-        for name in ("request.json","quiesce.json","quiesced.json"):
-            (self.controls/name).unlink(missing_ok=True)
+        # The request and the maintenance monitor share this gate. Wait for
+        # any in-flight marker read before simulating the controller's cleanup.
+        # Windows can also retain a transient file handle; bound the retry to
+        # the exact sharing violation rather than ignoring cleanup failures.
+        with self.server.update.lock:
+            for name in ("request.json","quiesce.json","quiesced.json"):
+                deadline=time.monotonic()+3
+                while True:
+                    try:
+                        (self.controls/name).unlink(missing_ok=True)
+                        break
+                    except PermissionError as exc:
+                        if getattr(exc,"winerror",None)!=32 or time.monotonic()>=deadline:
+                            raise
+                        time.sleep(0.02)
         invalid={"demo":[{"alias":"a-repo","repository_id":1,"full_name":"Fixture/A","secret":SECRET}],
                  "other":[{"alias":"b-repo","repository_id":2,"full_name":"Fixture/B","secret":SECRET}]}
         self.configure(invalid)

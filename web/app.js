@@ -381,7 +381,13 @@ async function ovSubmit(form,type,data){const scope=currentScope(),epoch=modalEp
 let missionSession=null;
 function missionEnd(){if(missionSession){missionSession.abort.abort();clearTimeout(missionSession.timer)}missionSession=null}
 function missionValid(s){return missionSession===s&&state.view==='mission'&&sameScope(s.scope)&&!s.abort.signal.aborted}
-function missionPresent(s){return missionValid(s)&&!document.hidden&&!updateLocked()}
+function missionPresent(s){return missionValid(s)&&!s.suspended&&!document.hidden&&!updateLocked()}
+function missionSuspend(){
+  const s=missionSession;if(!s)return;if(!missionValid(s)){missionEnd();return}
+  // Invalidate all pending responses, keeping only this exact scope's snapshot
+  // and user choices. An explicit pause is different from tab suspension.
+  missionEnd();missionSession={...s,abort:new AbortController(),timer:null,running:false,loadingHistory:false,suspended:true,status:s.paused?'Paused':'Tab hidden',dirty:true}
+}
 function missionDuration(n){if(n==null||!Number.isFinite(n))return 'Unknown';return n<60?Math.round(n)+'s':n<3600?Math.round(n/60)+'m':(n/3600).toFixed(1)+'h'}
 function missionNum(n){return Number.isSafeInteger(n)&&n>=0?n.toLocaleString():'Not reported'}
 const missionNames={claimed:'Claimed task',checkpoint:'Saved checkpoint',submitted:'Submitted for review',approved:'Approved submission',released:'Released task',lease_revoked:'Lease revoked',lease_expired:'Lease expired',rework_requested:'Requested rework',workflow_gate_approved:'Approved workflow gate',workflow_gate_rework:'Returned workflow gate',task_message_posted:'Posted task message',execution_reported:'Reported hook activity',evidence_reported:'Filed evidence',usage_reported:'Reported usage',git_delivery_recorded:'Recorded Git delivery',overview_evidence_pinned:'Pinned evidence',task_created:'Created task',task_edited:'Edited task'};
@@ -444,16 +450,22 @@ async function missionTick(s){
   }catch(e){if(!missionPresent(s)||s.paused)return;
     if([401,403,409].includes(e.status)){missionClearData(s);s.paused=true;s.status='Access changed. Sign in again.';s.metricError='Not available.';void refresh({force:true})}
     else{s.status='Reconnecting · last snapshot retained';s.dirty=true;delay=s.backoff;s.backoff=Math.min(30000,s.backoff*2)}
-  }finally{s.running=false;if(missionPresent(s)){missionPaint(s);if(!s.paused)s.timer=setTimeout(()=>missionTick(s),delay)}}
+  }finally{s.running=false;if(missionPresent(s)){missionPaint(s);if(!s.paused)s.timer=setTimeout(()=>{s.timer=null;void missionTick(s)},delay)}}
 }
 function missionStart(){
   if(!state.project||!state.me||state.view!=='mission'||document.hidden)return;
-  if(missionSession&&missionValid(missionSession)){missionPaint(missionSession);return}
+  if(missionSession&&missionValid(missionSession)){
+    const s=missionSession;if(s.suspended){s.suspended=false;s.status=s.paused?'Paused':'Reconnecting'}
+    missionPaint(s);
+    // A transient update lock can leave a valid view without a running poll.
+    if(missionPresent(s)&&!s.paused&&!s.running&&s.timer==null)void missionTick(s);
+    return
+  }
   missionEnd();const s={scope:currentScope(),abort:new AbortController(),status:'Connecting…',paused:false,running:false,rows:[],workers:[],history:[],group:'all',actor:'',metrics:null,cursor:0,backoff:1000,dirty:true};missionSession=s;void missionTick(s)
 }
 async function missionAction(type){
   const s=missionSession;if(!s||!missionPresent(s))return;
-  if(type==='pause'){const paused=!s.paused;missionEnd();const n={...s,abort:new AbortController(),history:paused?s.history:[],before:paused?s.before:null,paused,running:false,status:paused?'Paused':'Reconnecting',dirty:true,loadingHistory:false};missionSession=n;missionPaint(n);if(!paused)void missionTick(n);return}
+  if(type==='pause'){const paused=!s.paused;missionEnd();const n={...s,abort:new AbortController(),history:paused?s.history:[],before:paused?s.before:null,paused,running:false,timer:null,status:paused?'Paused':'Reconnecting',dirty:true,loadingHistory:false};missionSession=n;missionPaint(n);if(!paused)void missionTick(n);return}
   if(type==='older'&&!s.paused&&s.before){await missionAction('pause');return missionAction('older')}
   if(type==='older'&&s.before&&!s.loadingHistory&&s.history.length<320){s.loadingHistory=true;const before=s.before;try{const d=await api(projectPath('/overview/live?before='+before),'GET',undefined,'',s.abort.signal);if(missionPresent(s)){s.history=s.history.concat(d.events);s.before=d.next_before}}catch(e){if(missionPresent(s)){if([401,403,409].includes(e.status)){missionClearData(s);s.status='Access changed. Sign in again.';s.metricError='Not available.';void refresh({force:true})}else notify('Could not load earlier activity.',true)}}finally{if(missionPresent(s)){s.loadingHistory=false;missionPaint(s)}}}
 }
@@ -1606,7 +1618,7 @@ try{
   };
 }catch{}
 document.addEventListener('visibilitychange',()=>{
-  if(document.hidden&&state.view==='mission'){missionEnd();return}
+  if(document.hidden&&state.view==='mission'){missionSuspend();return}
   if(document.visibilityState==='visible'&&!authBusy&&!renewBusy&&!state.busy&&!$('#modal').open)void refresh({force:true});
 });
 void refresh({initial:true});

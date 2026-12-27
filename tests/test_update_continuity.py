@@ -123,7 +123,11 @@ class BoardFixture:
 
     def request(self, token: str, method: str, path: str, body=None, *,
                 expected=None, request_id=None, auth=True):
-        client = boardctl.Client(self.url, token, None, timeout=3)
+        # Synthetic localhost fixture only: loaded Windows CI seeds a
+        # disposable SQLite/HTTP server and can take >3s per request.
+        # Allow bounded transport latency without retries or weakening any
+        # update/rollback, exact row, fencing or terminal-state assertions.
+        client = boardctl.Client(self.url, token, None, timeout=12)
         if expected is not None:
             with self.case.assertRaises(boardctl.BoardError) as err:
                 client.request(method, path, body, auth=auth, request_id=request_id)
@@ -144,7 +148,7 @@ class BoardFixture:
             headers["Authorization"]="Bearer "+candidate
         req=urllib.request.Request(self.url+"/api/v1"+path, data=data, headers=headers, method=method)
         try:
-            response=self.browser_opener.open(req,timeout=3)
+            response=self.browser_opener.open(req,timeout=12)
         except urllib.error.HTTPError as error:
             response=error
         with response:

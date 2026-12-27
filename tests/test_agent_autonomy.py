@@ -16,9 +16,45 @@ from pathlib import Path
 from unittest.mock import patch
 
 from board.http import WorkboardServer
+from board.maintenance import HEARTBEAT_TIMEOUT
+from scripts.supervisor import _HEARTBEAT_SECS, atomic_json
 
 ROOT = Path(__file__).resolve().parents[1]
 P = "/projects/demo"
+
+
+class _FixtureHeartbeat:
+    """Synthetic supervisor for a real managed child, including slow CI tests."""
+
+    def __init__(self, path):
+        self.path = path
+        self.done = threading.Event()
+        self.error = None
+        self.thread = threading.Thread(target=self.loop, name="fixture-supervisor", daemon=True)
+        self.beat()
+        self.thread.start()
+
+    def beat(self):
+        atomic_json(self.path, {"instance_id": "test-instance", "at": time.time()})
+
+    def loop(self):
+        while not self.done.wait(_HEARTBEAT_SECS):
+            try:
+                self.beat()
+            except Exception as error:
+                # The fixture must not silently look like a lost supervisor.
+                # Preserve the actual managed-child shutdown policy and fail
+                # teardown loudly, without printing paths or control contents.
+                self.error = type(error).__name__
+                return
+
+    def stop(self):
+        self.done.set()
+        self.thread.join(timeout=3)
+        if self.thread.is_alive():
+            raise AssertionError("Synthetic supervisor heartbeat did not stop")
+        if self.error:
+            raise AssertionError("Synthetic supervisor heartbeat failed: " + self.error)
 
 
 class AgentAutonomyTest(unittest.TestCase):
@@ -30,7 +66,8 @@ class AgentAutonomyTest(unittest.TestCase):
         self.controls = self.root / "control"
         self.controls.mkdir()
         self.put("managed.json", {"schema": 1, "instance_id": "test-instance"})
-        self.put("heartbeat.json", {"instance_id": "test-instance", "at": time.time()})
+        self.heartbeat = _FixtureHeartbeat(self.controls / "heartbeat.json")
+        self.addCleanup(self.heartbeat.stop)
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("BOARD_")}
         env["BOARD_MANAGED_DIR"] = str(self.controls)
         with patch.dict(os.environ, env, clear=True):
@@ -49,12 +86,24 @@ class AgentAutonomyTest(unittest.TestCase):
         self.other = self.server.auth.create_token("Other", "agent", "other")["token"]
 
     def put(self, name, data):
-        (self.controls / name).write_text(json.dumps(data), encoding="utf-8")
+        atomic_json(self.controls / name, data)
 
     def stop(self):
-        self.server.shutdown()
+        # Keep the fake supervisor alive until serving stops. On a genuine
+        # watchdog shutdown the server thread may already have returned.
+        if self.thread.is_alive():
+            self.server.shutdown()
         self.thread.join(timeout=3)
         self.server.server_close()
+        if self.thread.is_alive():
+            raise AssertionError("Synthetic board listener did not stop")
+        # Actual serve_forever sets the gate monitor stop event. Join before
+        # temporary control files are removed (Windows can hold read handles).
+        monitor = self.server.update.thread
+        if monitor is not None:
+            monitor.join(timeout=3)
+            if monitor.is_alive():
+                raise AssertionError("Synthetic board watchdog did not stop")
 
     def call(self, method, path, token=None, body=None, key=None):
         headers = {"Accept": "application/json"}
@@ -104,6 +153,19 @@ class AgentAutonomyTest(unittest.TestCase):
                     return
             time.sleep(.01)
         self.fail("Synthetic waiter did not register")
+
+    def test_managed_fixture_survives_real_heartbeat_expiry_window(self):
+        task = self.new()
+        original = self.snapshot()
+        # This is deliberately longer than the real child watchdog deadline.
+        # A one-shot synthetic heartbeat used to orphan the listener here,
+        # turning the next real HTTP GET into a queued socket timeout.
+        time.sleep(HEARTBEAT_TIMEOUT + 0.5)
+        self.assertTrue(self.heartbeat.thread.is_alive())
+        self.assertTrue(self.server.update.heartbeat_valid())
+        self.assertTrue(self.thread.is_alive())
+        self.assertEqual(task, self.ok("GET", P + "/tasks/" + task, self.admin)["task"]["id"])
+        self.assertEqual(original, self.snapshot())
 
     def test_idle_context_and_wait_are_readonly_and_scoped(self):
         self.new(owner_hold=True)

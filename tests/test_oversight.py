@@ -222,6 +222,7 @@ class OversightTest(unittest.TestCase):
         other_lease=self.ok("POST",f"/projects/other/tasks/{other}/claim",self.other,{})["lease_id"]
         with closing(sqlite3.connect(self.db)) as c:
             before=c.execute("SELECT COUNT(*) FROM workboard_events").fetchone()[0]
+            before_fences=c.execute("SELECT COUNT(*) FROM request_fences").fetchone()[0]
         for secret in (self.a,lease,other_lease,"awp_"+"x"*43,"ghp_"+"q"*40,"sk-"+"a"*32):
             for value in (secret,"prefix"+secret+"suffix"):
                 payload={"lease_id":lease,"evidence_id":"fixture-secret","record":{"kind":"summary","label":value}}
@@ -230,8 +231,15 @@ class OversightTest(unittest.TestCase):
                 status,result=self.call("POST",O+"/knowledge/overview",self.admin,
                       {"kind":"context","content":value,"expected_version":0})
                 self.assertEqual(400,status);self.assertNotIn(secret,json.dumps(result))
+                status,result=self.call("POST",O+"/knowledge/overview",self.admin,
+                      {"kind":"context","content":"Clean","expected_version":0},value)
+                self.assertEqual(400,status);self.assertNotIn(secret,json.dumps(result))
+                status,result=self.call("POST",O+"/knowledge/overview",self.admin,
+                      {"kind":"context","content":value,"expected_version":0},"safe-key")
+                self.assertEqual(400,status);self.assertNotIn(secret,json.dumps(result))
         with closing(sqlite3.connect(self.db)) as c:
             self.assertEqual(before,c.execute("SELECT COUNT(*) FROM workboard_events").fetchone()[0])
+            self.assertEqual(before_fences,c.execute("SELECT COUNT(*) FROM request_fences").fetchone()[0])
             self.assertEqual(0,c.execute("SELECT COUNT(*) FROM workboard_structured_evidence").fetchone()[0])
             self.assertEqual(0,c.execute("SELECT COUNT(*) FROM workboard_knowledge_versions").fetchone()[0])
             self.assertEqual(lease,c.execute("SELECT lease_id FROM workboard_tasks WHERE project_id='demo' AND id=?",(task,)).fetchone()[0])

@@ -60,6 +60,10 @@ class OversightCliTest(unittest.TestCase):
         # Obtain receipt directly to keep CLI claim output out of assertion logs.
         claim=self.ok("POST",P+f"/tasks/{task}/claim",self.a,{"runner_id":rid})
         receipt=claim["lease_id"]
+        self.cli(self.a,"--request-id",self.a,"oversight","budget",ok=False)
+        self.cli(self.a,"--request-id","prefix"+receipt+"suffix","oversight","budget",lease=receipt,ok=False)
+        self.cli(self.a,"oversight","evidence-report",task,"--evidence-id","secret-proof","summary",
+                 "--label","prefix"+receipt+"suffix",lease=receipt,state=state,ok=False)
         usage=("oversight","usage-report",task,"--report-id","fixture-usage","--provider","unknown",
                "--model-tier","basic","--input-tokens","10","--output-tokens","3")
         self.cli(self.a,*usage,lease=receipt,ok=False)

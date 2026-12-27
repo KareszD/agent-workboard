@@ -626,8 +626,9 @@ def _knowledge(c,project,tail,method,body,board,principal,now):
     board._event(c,project,None,"knowledge_versioned",principal,{"name":name,"version":current+1})
     return {"name":name,"version":current+1,"digest":digest}
 
-def dispatch(board,c,project,tail,method,query,body,principal,now):
+def validate_metadata(c,tail,method,body,request_keys=()):
     receipts=stored_receipts(c)
+    reject_visible_secrets(list(request_keys),receipts)
     if method in ("POST","PATCH"):
         # The exact lease proof is accepted only in the dedicated field for
         # fenced reports, never duplicated inside user-visible metadata.
@@ -635,6 +636,10 @@ def dispatch(board,c,project,tail,method,query,body,principal,now):
         visible={k:v for k,v in body.items() if not (fenced and k=="lease_id")}
         extra=(body.get("lease_id"),) if fenced and isinstance(body.get("lease_id"),str) else ()
         reject_visible_secrets([tail,visible],receipts+extra)
+    return receipts
+
+def dispatch(board,c,project,tail,method,query,body,principal,now):
+    receipts=validate_metadata(c,tail,method,body)
     return public_value(_dispatch(board,c,project,tail,method,query,body,principal,now),receipts)
 
 def _dispatch(board,c,project,tail,method,query,body,principal,now):

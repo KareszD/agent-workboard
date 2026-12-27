@@ -649,13 +649,20 @@ def oversight_cli(args, c):
     action = args.oversight_action
     # Hosted connector credentials never belong in local oversight metadata,
     # URLs, or request identifiers. Fail before transmitting or echoing them.
-    oauth_secret = re.compile(r"(?i)(?:awo_|awc_|awq_)[A-Za-z0-9_-]{20,}")
-    if oauth_secret.search(args.request_id or ""):
+    secret_shape = re.compile(
+        r"(?i)(?:awb_|aws_|awp_|awo_|awc_|awq_|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{12,}"
+        r"|sk-[A-Za-z0-9_-]{12,}|-----BEGIN [^-]{0,40}PRIVATE KEY-----"
+        r"|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])")
+    receipt=os.environ.get("BOARD_LEASE", "")
+    def has_secret(text):
+        return bool(secret_shape.search(text) or any(len(x)>=20 and x in text for x in (receipt,c.token)))
+    if has_secret(args.request_id or ""):
         raise BoardError("Use a nonsecret stable request ID.", exit_code=2)
 
     def request(method, suffix, body=None):
-        if oauth_secret.search(base + suffix) or oauth_secret.search(json.dumps(body,ensure_ascii=True)):
-            raise BoardError("OAuth credentials belong only in the connector authorization flow.", exit_code=2)
+        visible={k:v for k,v in (body or {}).items() if k!="lease_id"}
+        if has_secret(base + suffix) or has_secret(json.dumps(visible,ensure_ascii=True)):
+            raise BoardError("Oversight metadata cannot contain credentials or lease receipts.", exit_code=2)
         return c.request(method, base + suffix, body, request_id=args.request_id)
 
     if action in ("health", "budget", "knowledge-list", "git-events"):

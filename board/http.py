@@ -777,6 +777,20 @@ class Handler(BaseHTTPRequestHandler):
         keys = self.headers.get_all("Idempotency-Key", [])
         if len(keys) > 1:
             raise AuthError(400, "ambiguous Idempotency-Key")
+        oversight_route=len(parts)>=3 and parts[0]=="projects" and parts[2]=="oversight"
+        oversight_receipts=()
+        if oversight_route and (keys or method in ("POST","PATCH")):
+            # Reject secret-shaped metadata and keys before any durable replay
+            # reservation. Domain repeats the check in its own transaction;
+            # this preflight is query-only under the existing update gate.
+            from . import oversight
+            conn=self.server.board._connect()
+            try:
+                conn.execute("PRAGMA query_only=ON")
+                conn.execute("BEGIN")
+                oversight_receipts=oversight.validate_metadata(conn,parts[3:],method,body,keys)
+            finally:
+                conn.close()
         # Register is idempotent by unique scoped credential; heartbeat
         # coalesces one row. Never fill durable mutation fences with presence.
         auth_control = len(parts) >= 3 and parts[0] == "projects" and parts[2] in ("members", "credentials", "pairings")
@@ -787,7 +801,7 @@ class Handler(BaseHTTPRequestHandler):
         # Do not create a second generic request fence that could get stuck
         # on a lost response after the message committed.
         task_message = method == "POST" and len(parts) == 5 and parts[0] == "projects" and parts[2] == "tasks" and parts[4] == "messages"
-        key = keys[0] if keys and not runner_report and not auth_control and not workflow_preview and not task_message and method in {"POST", "PATCH", "DELETE"} and parts[:1] == ["projects"] else None
+        key = keys[0] if keys and not runner_report and not oversight_report and not auth_control and not workflow_preview and not task_message and method in {"POST", "PATCH", "DELETE"} and parts[:1] == ["projects"] else None
         agent_action = method == "POST" and len(parts) == 4 and parts[0] == "projects" and parts[2:] in (
             ["agent", "claim"], ["agent", "renew"],
         )
@@ -814,6 +828,11 @@ class Handler(BaseHTTPRequestHandler):
                     elif agent_action and parts[3] == "renew":
                         self.server.board.validate_active_receipt(parts[1], body["id"], body["lease_id"],
                                                                   principal, body.get("runner_id"))
+                if oversight_route:
+                    # Historical pre-hardening cached payloads are subject
+                    # to the same current visible metadata projection.
+                    from . import oversight
+                    return self.respond(cached[0],oversight.public_value(cached[1],oversight_receipts))
                 return self.respond(*cached)
         try:
             status, data = self.authorized(method, parts, query, body, principal)

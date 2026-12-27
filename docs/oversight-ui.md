@@ -49,6 +49,25 @@ caps, quota readback, or authorization to pay for a model. An owner review
 requires explicit confirmation of the complete policy. The local worker must
 still report its actual measured deltas using its exact receipt and runner.
 
+Historical credential policies remain enforced when a legacy credential is
+adopted into a stable member, rotated, revoked or replaced by paired child
+credentials. The effective member-wide limit is the strictest applicable
+non-null value from the direct member policy and all inherited historical
+caps. Project limits also apply. Managers see configured direct limits separately
+from effective values, plus distinct inherited rows that show only the historical
+limits. Subject usage and active reservations overlap; never sum the inherited
+rows or add member totals to the project aggregate. An Agent sees only its own
+effective member cap without predecessor credential IDs; a Viewer sees the
+project total only.
+
+Inherited policies cannot be changed to another non-null value. Use the explicit
+**Clear inherited cap** owner action to remove a single historical policy. Its
+confirmation displays the inherited cap and current effective limits and warns
+that clearing may expand future claim admission across all of the member’s
+credentials and paired machines. Direct limits, other inherited policies,
+project limits, recorded usage, history and active exact leases remain intact.
+Editing a direct policy alone does not clear an inherited cap.
+
 ## Capabilities and task requirements
 
 In **Runner capabilities**, inspect each registered runner and its exact

@@ -998,8 +998,11 @@ async function refreshSupplement(){
       const res=await api('/version');if(!sameScope(scope)||state.view!==view)return;state.version=res;
       if(isAdmin()){const list=await api('/tokens');if(!sameScope(scope)||state.view!==view)return;state.tokens=arr(list.tokens)}
     }
-    if(project&&sameScope(scope))await ovNoticeCheck();
+    // Render view-specific data before the independent compact notification read.
+    // In particular, member permissions and their corresponding controls become
+    // visible together; a delayed notice must not leave the old view on screen.
     if(sameScope(scope)&&state.view===view)render();
+    if(project&&sameScope(scope)){await ovNoticeCheck();if(sameScope(scope)){if(state.view==='oversight')render();else renderNav()}}
   }catch(e){if(sameScope(scope)&&state.view===view){notify('Could not refresh '+views[view]+': '+e.message,true);const node=$('#view');const warning=document.createElement('p');warning.className='notice';warning.textContent='Some '+views[view].toLowerCase()+' data could not be loaded. '+e.message;node.prepend(warning)}}
 }
 async function refresh({initial=false,force=false}={}){

@@ -137,9 +137,9 @@ class BrowserHosted(unittest.TestCase):
                  "MCP-Protocol-Version":"2026-07-28","Mcp-Method":"tools/call","Mcp-Name":"workboard_status"}
         self.assertEqual(request("/api/v1/mcp",msg,headers)[0],200)
         browser.call("Page.navigate",{"url":origin+PREFIX+"/api/v1/oauth/connections"})
-        browser.wait_js("document.querySelector('#grants button')!==null","my OAuth grants")
+        browser.wait_js("document.querySelector('#grants').innerText.includes(' - Access token issued - Grant until ')&&document.querySelector('#grants button')!==null","issued access token grant")
         browser.js("document.querySelector('#grants button').click()")
-        browser.wait_js("document.querySelector('#grants').innerText.includes('(revoked)')","revoked grant")
+        browser.wait_js("document.querySelector('#grants').innerText.includes(' - Revoked - Grant until ')&&!document.querySelector('#grants button')","revoked grant")
         self.assertEqual(request("/api/v1/mcp",msg,headers)[0],401)
 
 

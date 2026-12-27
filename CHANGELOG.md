@@ -12,6 +12,10 @@
 - Same-origin mount-aware copyable board/CLI URLs, no tokens in URLs,
   no automatic send or token creation retry, and stale-session protection
   for asynchronous token issuance.
+- Managed update status no longer reports completion, cancellation or rollback
+  as resolved while durable admission controls are still clearing. Browser
+  remains locked until the actual server is ready; immutable supervisor
+  commit/recovery and SQLite backup ordering are unchanged.
 
 ## 0.2.0
 

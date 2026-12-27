@@ -145,6 +145,12 @@ class Fixture:
             self.thread.join(timeout=5)
         if self.server:
             self.server.server_close()
+            # serve_forever sets the watchdog stop event; wait for its
+            # final control-file read before removing the fixture on Windows.
+            if self.server.update.thread:
+                self.server.update.thread.join(timeout=3)
+                if self.server.update.thread.is_alive():
+                    raise RuntimeError("Synthetic update watchdog did not stop")
         if hasattr(self, "version_mock"):
             self.version_mock.stop()
         if hasattr(self, "environment"):
@@ -402,6 +408,69 @@ class UpdateApiSecurity(unittest.TestCase):
             code, result, _ = f.call("GET", "/projects/test-update/tasks/" + original, f.owner)
             self.assertEqual(code, 200)
             self.assertEqual(result["task"]["title"], "Preserve through restart")
+
+    def test_terminal_receipt_waits_for_control_cleanup(self):
+        # The immutable v0.2.0 supervisor durably publishes the terminal
+        # receipt BEFORE removing quiesce/ack/request, one file at a time.
+        # Pin that exact interleaving instead of relying on scheduler timing.
+        for terminal in ("completed", "rolled_back", "cancelled"):
+            with self.subTest(terminal=terminal), Fixture() as f:
+                self.assert_status(f.install(), (202,))
+                request_id = f.request_id()
+                if terminal == "cancelled":
+                    self.assert_status(f.call("POST", "/update/cancel", f.admin, {}), (202,))
+                else:
+                    f.quiesce()
+                    self.assertTrue(wait_for(f.quiesced))
+                put_json(f.managed_dir / "status.json", {
+                    "request_id": request_id, "state": terminal,
+                    "installed_version": f.release_metadata["installed_version"],
+                    "target_version": TARGET, "message": "",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                })
+                s = self.assert_status(f.call("GET", "/update/status", f.admin), (200,))
+                self.assertEqual(s["state"], "verifying")
+                self.assertEqual(s["request_id"], request_id)
+                self.assertFalse(s["can_install"])
+                self.assertFalse(s["can_cancel"])
+                self.assert_status(f.call("POST", "/projects/test-update/tasks/claim-next",
+                                          f.worker, {"lease_seconds": 120}), (503,))
+                # Keep the durable receipt unchanged while supervisor removes
+                # each control marker in its original safe order.
+                for name in ("quiesce.json", "quiesced.json", "cancel.json"):
+                    (f.managed_dir / name).unlink(missing_ok=True)
+                    s = self.assert_status(f.call("GET", "/update/status", f.admin), (200,))
+                    self.assertEqual(s["state"], "verifying")
+                    self.assertTrue(s["draining"])
+                    self.assertFalse(s["can_install"])
+                    self.assertFalse(s["can_cancel"])
+                    self.assert_status(f.call("POST", "/projects/test-update/tasks/claim-next",
+                                              f.worker, {"lease_seconds": 120}), (503,))
+                (f.managed_dir / "request.json").unlink()
+                s = self.assert_status(f.call("GET", "/update/status", f.admin), (200,))
+                self.assertEqual(s["state"], terminal)
+                self.assertEqual(s["request_id"], request_id)
+                self.assertFalse(s["draining"])
+                health = self.assert_status(f.call("GET", "/health"), (200,))
+                self.assertFalse(health["maintenance"])
+                self.assertFalse(health["quiesced"])
+
+    def test_failed_receipt_remains_visible_with_recovery_gate(self):
+        with Fixture() as f:
+            self.assert_status(f.install(), (202,))
+            f.quiesce()
+            self.assertTrue(wait_for(f.quiesced))
+            put_json(f.managed_dir / "status.json", {
+                "request_id": f.request_id(), "state": "failed",
+                "target_version": TARGET, "updated_at": "2026-01-01T00:00:00Z",
+            })
+            s = self.assert_status(f.call("GET", "/update/status", f.admin), (200,))
+            self.assertEqual(s["state"], "failed")
+            self.assertFalse(s["can_install"])
+            self.assertFalse(s["can_cancel"])
+            self.assertTrue(self.assert_status(f.call("GET", "/health"), (200,))["maintenance"])
+            self.assert_status(f.call("POST", "/projects/test-update/tasks/claim-next",
+                                      f.worker, {"lease_seconds": 120}), (503,))
 
     def test_status_payload_does_not_expose_local_paths_or_credentials(self):
         with Fixture() as f:

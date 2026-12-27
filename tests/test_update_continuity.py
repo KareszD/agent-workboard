@@ -453,7 +453,12 @@ class ManagedUpdateContinuityTests(unittest.TestCase):
 
                 def terminal():
                     s = fixture.request(admin, "GET", "/update/status")
-                    if s.get("state") in {"completed", "rolled_back", "failed", "cancelled"}:
+                    if (s.get("state") in {"completed", "rolled_back", "failed", "cancelled"}
+                            and s.get("draining") is False
+                            and s.get("quiesced") is not True
+                            and not (state / "request.json").exists()
+                            and not (state / "quiesce.json").exists()
+                            and healthy(s.get("installed_version"))):
                         return s
                     return None
 

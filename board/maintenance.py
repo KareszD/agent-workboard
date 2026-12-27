@@ -239,34 +239,50 @@ class UpdateGate:
             return {"managed": False, "can_install": False, "request_id": None, "state": "idle",
                     "installed_version": __version__, "target_version": None,
                     "message": "This installation requires a manual upgrade or managed supervisor opt-in.",
-                    "updated_at": None, "active_leases": None, "draining": False, "can_cancel": False}
+                    "updated_at": None, "active_leases": None, "draining": False, "quiesced": False, "can_cancel": False}
         r = self.request()
         s = self._read("status.json") or {}
+        # The immutable supervisor durably records completion/rollback before
+        # removing admission markers. It can remove them between these reads,
+        # so retain a request observed by this status poll and use one
+        # conservative snapshot for the returned state and admission fields.
+        request_pending = bool(r) or self._present("request.json")
+        quiesce_pending = self._present("quiesce.json")
+        frozen = self.is_frozen()
         rid = r["id"] if r else _safe_id(s.get("request_id"))
         state = s.get("state") if isinstance(s.get("state"), str) and s["state"] in STATES else "idle"
         target = r["target_version"] if r else _safe_version(s.get("target_version"))
         if r and s.get("request_id") != r["id"]:
             state = "queued"
-        if self.is_frozen() and state in {"idle", "queued", "downloading", "draining"}:
+        if frozen and state in {"idle", "queued", "downloading", "draining"}:
             state = "quiesced"
-        if self._present("request.json") and not r:
+        finalizing = False
+        if (request_pending or quiesce_pending) and not r:
+            # Missing/invalid request generation is an actual recovery error,
+            # not a successful receipt awaiting cleanup.
             state = "failed"
+        elif state in {"completed", "rolled_back", "cancelled"} and (request_pending or quiesce_pending or frozen):
+            # Do not expose a successful terminal receipt until the gate
+            # really allows normal operation. Preserve genuine failed states
+            # (including rollback recovery failures with maintenance held).
+            state = "verifying"
+            finalizing = True
         admin = principal.get("role") == "admin"
         local_version = version.get_version(check=False)
-        active = self.active_leases() if admin and not self.is_frozen() else 0 if admin else None
+        active = self.active_leases() if admin and not frozen else 0 if admin else None
         can_install = (
-            admin and not self._present("request.json") and not self._present("quiesce.json")
+            admin and not request_pending and not quiesce_pending and not frozen
             and self.heartbeat_valid() and local_version.get("check_status") == "ok"
             and local_version.get("update_available") is True
             and bool(_safe_version(local_version.get("latest_version")))
         )
-        can_cancel = bool(admin and r and state in {"queued", "downloading", "draining"} and not self.is_frozen() and not self._matching("cancel.json", r["id"]))
+        can_cancel = bool(admin and r and state in {"queued", "downloading", "draining"} and not frozen and not self._matching("cancel.json", r["id"]))
         return {
             "managed": True, "can_install": bool(can_install), "request_id": rid,
             "state": state, "installed_version": __version__, "target_version": target,
-            "message": MESSAGES[state],
+            "message": "Finalizing the verified update outcome; waiting for admission controls to clear." if finalizing else MESSAGES[state],
             "updated_at": _safe_time(s.get("updated_at")) if s.get("request_id") == rid else _safe_time(r.get("created_at")) if r else None,
-            "active_leases": active, "draining": bool(self._present("request.json") and not self.is_frozen()),
+            "active_leases": active, "draining": bool(request_pending and not frozen), "quiesced": frozen,
             "can_cancel": can_cancel,
         }
 

@@ -113,14 +113,14 @@ function updateLocked(){return updateActive()||state.updateSubmitting===true||st
 function versionAvailable(){return state.version.update_available===true&&state.version.check_status==='ok'&&/^\d+\.\d+\.\d+$/.test(String(state.version.latest_version||''))}
 function canInstallUpdate(){return Boolean(isAdmin()&&state.update?.managed===true&&state.update?.can_install===true&&versionAvailable()&&!updateLocked())}
 function canCancelUpdate(){return Boolean(isAdmin()&&state.update?.can_cancel===true&&UPDATE_ACTIVE.has(updateState())&&!state.updateOffline&&!state.updateSubmitting)}
-function updateHealthy(status,health){return Boolean(health&&health.status==='ok'&&health.maintenance!==true&&status&&status.installed_version&&String(health.version)===String(status.installed_version))}
+function updateHealthy(status,health){return Boolean(health&&health.status==='ok'&&health.maintenance!==true&&health.quiesced!==true&&status&&status.draining!==true&&status.quiesced!==true&&status.installed_version&&String(health.version)===String(status.installed_version))}
 function acceptUpdateStatus(status,health=state.health){
   state.update=obj(status);state.updateOffline=false;state.updatePollExpired=false;
   state.health=health||state.health;
   const phase=updateState();
   state.updateVerified=phase==='completed'&&updateHealthy(status,health)&&String(health.version)===String(status.target_version)&&Boolean(status.target_version);
   state.rollbackVerified=phase==='rolled_back'&&updateHealthy(status,health);
-  state.maintenancePending=Boolean(health?.maintenance)||((phase==='completed'||phase==='rolled_back')&&!updateHealthy(status,health));
+  state.maintenancePending=Boolean(health?.maintenance||health?.quiesced||status?.draining||status?.quiesced)||((phase==='completed'||phase==='rolled_back')&&!updateHealthy(status,health));
   if(UPDATE_ACTIVE.has(phase)){state.updateNoticeDismissed=false}
   if(state.updateUnknownSince&&phase!=='idle')state.updateUnknownSince=0;
 }

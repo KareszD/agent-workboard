@@ -213,6 +213,21 @@ class BrowserInvite(InvitationContract):
                 browser=Browser();self.addCleanup(browser.close)
                 browser.navigate(url,390 if kind!="root" else 1280,844)
                 browser.login(self.admin)
+                # The browser must remain locked for a v0.2.0-style terminal
+                # receipt while request controls are still draining.
+                self.assertTrue(browser.js("""(()=>{
+                    const previous=state.update,health=state.health;
+                    const ok={status:'ok',version:'0.2.0',maintenance:false,quiesced:false};
+                    const receipt={managed:true,state:'rolled_back',installed_version:'0.2.0'};
+                    acceptUpdateStatus({...receipt,draining:true},ok);
+                    const draining=updateLocked()&&!state.rollbackVerified;
+                    acceptUpdateStatus({...receipt,draining:false,quiesced:true},ok);
+                    const frozen=updateLocked()&&!state.rollbackVerified;
+                    acceptUpdateStatus({...receipt,draining:false,quiesced:false},ok);
+                    const recovered=!updateLocked()&&state.rollbackVerified;
+                    acceptUpdateStatus(previous,health);
+                    return draining&&frozen&&recovered;
+                })()"""),"terminal receipt must not unlock draining/frozen browser")
                 browser.wait_js("!document.querySelector('#invite-member').hidden && !document.querySelector('#invite-member').disabled","accessible invite button")
                 self.assertTrue(browser.js("(()=>{const b=document.querySelector('#invite-member').getBoundingClientRect();return b.left>=0 && b.right<=innerWidth && b.width>40})()"),"invite not clipped at mobile viewport")
                 viewer,instructions=browser.invite("Synthetic <Viewer> "+kind,"viewer",b)

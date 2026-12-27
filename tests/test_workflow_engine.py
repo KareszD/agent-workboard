@@ -340,6 +340,32 @@ class WorkflowEngineTest(unittest.TestCase):
         self.assertTrue(self.ok("GET",P+f"/tasks/{ids2['build']}",different)["task"]["workflow"]["can_approve"])
         self.action(ids2["build"],"approve",different,{"note":"Separate human review"})
 
+    def test_mapped_gate_reviewer_public_member_and_exact_internal_audit(self):
+        owner=self.ok("POST",P+"/members",self.admin,{"name":"Human gate reviewer","role":"owner"})
+        credential=owner["credential"]
+        member_id=owner["member"]["id"]
+        self.ok("POST",W+"/templates",self.admin,self.simple())
+        run=self.start_run(template_id="simple",run_key="gate-reviewer-privacy")
+        ids=self.tids(run)
+        self.complete_step(ids["build"])
+        status,result=self.decision(run["id"],key="accept",token=credential["token"])
+        self.assertEqual(200,status,result)
+        for reader in (self.viewer,credential["token"]):
+            task=self.ok("GET",P+"/tasks/"+ids["accept"],reader)["task"]
+            step=next(x for x in self.get(run["id"],reader)["steps"] if x["key"]=="accept")
+            for evidence in (task["review_evidence"],step["review_evidence"]):
+                self.assertEqual(member_id,evidence["decision"]["reviewer_id"])
+                self.assertEqual("Human gate reviewer",evidence["decision"]["reviewer"])
+                self.assertNotIn(credential["id"],json.dumps(evidence))
+            self.assertNotIn(credential["id"],json.dumps(task["notes"]))
+            feed=self.ok("GET",P+"/events/feed?since=0&limit=100",reader)
+            self.assertNotIn(credential["id"],json.dumps(feed))
+        self.assertNotIn(credential["id"],json.dumps(result))
+        with closing(sqlite3.connect(self.db)) as c:
+            audit=c.execute("SELECT actor_id FROM workboard_events WHERE project_id=? AND task_id=? AND type='workflow_gate_approved'",
+                            ("demo",ids["accept"])).fetchone()
+        self.assertEqual((credential["id"],),audit)
+
     def test_frozen_run_digest_corruption_fails_closed(self):
         self.ok("POST",W+"/templates",self.admin,self.simple())
         run=self.start_run(template_id="simple",run_key="frozen-integrity-check")

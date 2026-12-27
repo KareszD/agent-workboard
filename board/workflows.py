@@ -585,12 +585,20 @@ def gate_decision(board,c,project,rid,key,body,principal,now):
             raise BoardError(409,"Resume workflow before final owner approval")
         if gate_actor_conflict(c,project,[mappings[k]["task_id"] for k in upstream],principal):
             raise BoardError(403,"Owner gate requires separate reviewer from upstream execution")
-        evidence={"decision":{"status":"approved","reviewer":board._principal_name(principal),
-                  "reviewer_id":board._principal_id(principal),"note":note,"at":at},
+        # Gate evidence and its task note are visible to scoped viewers. For
+        # mapped humans use stable member identity, never the rotating token
+        # id. The separate append-only gate event retains exact credential
+        # provenance internally; legacy unmapped identities keep their form.
+        public_reviewer=principal
+        if principal.get("credential_kind")=="human" and principal.get("member_id"):
+            public_reviewer={**principal,"id":principal["member_id"],
+                             "name":principal.get("member_name") or "Member"}
+        evidence={"decision":{"status":"approved","reviewer":board._principal_name(public_reviewer),
+                  "reviewer_id":board._principal_id(public_reviewer),"note":note,"at":at},
                   "workflow":{"run_id":rid,"step_key":key,"attempt":attempt}}
         c.execute("UPDATE workboard_tasks SET status='done',review_evidence=?,updated_at=? WHERE project_id=? AND id=?",
                   (_json(evidence),at,project,task["id"]))
-        board._comment(c,project,task["id"],principal,note)
+        board._comment(c,project,task["id"],public_reviewer,note)
         board._event(c,project,task["id"],"workflow_gate_approved",principal,
                      {"run_id":rid,"step_key":key,"attempt":attempt,"note":note},at)
     else:

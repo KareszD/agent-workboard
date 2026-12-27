@@ -254,10 +254,12 @@ class OversightTest(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as c:
             c.execute("UPDATE workboard_structured_evidence SET record=? WHERE project_id='demo'",(record,))
             c.execute("UPDATE workboard_knowledge_versions SET content=? WHERE project_id='demo'",(imported,))
+            c.execute("UPDATE workboard_events SET details=? WHERE project_id='demo' AND type='evidence_reported'",(json.dumps({"id":imported}),))
             c.commit()
         evidence=self.ok("GET",O+f"/evidence/{task}",self.viewer)
         pack=self.ok("GET",O+"/knowledge/overview/1",self.viewer)
-        for out in (evidence,pack):
+        events=self.ok("GET",P+"/events",self.viewer)
+        for out in (evidence,pack,events):
             encoded=json.dumps(out)
             self.assertNotIn(self.a,encoded);self.assertNotIn(lease,encoded)
             self.assertIn("[REDACTED]",encoded)

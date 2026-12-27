@@ -768,7 +768,7 @@ class Board:
         result = {**route, "manual_allowed": mode in ("manual", "mixed") and not required,
                   "blocked_by": list(dict.fromkeys(blocked))}
         if oversight.nonempty(ov["requirements"].get(task_id)):
-            result["requirements"] = ov["requirements"][task_id]
+            result["requirements"] = ov["public_requirements"][task_id]
             result["recommended_runners"] = choices
         return result
 
@@ -1663,9 +1663,15 @@ class Board:
                 (project, limit, offset),
             ).fetchall()
         events = []
+        oversight_types={"usage_reported","evidence_reported","knowledge_versioned","git_delivery_recorded",
+                         "git_link_changed","capabilities_changed","capabilities_review_changed",
+                         "requirements_changed","oversight_policy_changed"}
+        receipts=oversight.stored_receipts(c) if any(r["type"] in oversight_types for r in rows) else ()
         for r in rows:
             d = {k: r[k] for k in ("id", "task_id", "type", "actor_id", "actor", "at")}
             details = _decode(r["details"], {})
+            if r["type"] in oversight_types:
+                details=oversight.public_value(details,receipts)
             d.update(details=details, created_at=r["at"], note=details.get("note", ""))
             events.append(d)
         total, max_id = c.execute("SELECT COUNT(*),COALESCE(MAX(id),0) FROM workboard_events WHERE project_id=?",

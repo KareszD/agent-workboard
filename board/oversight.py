@@ -315,7 +315,10 @@ def context(c,project,principal,now):
          ON a.project_id=r.project_id AND a.credential_id=r.credential_id
          WHERE r.project_id=?""",(project,)):
         runner_work[r["id"]].add(r["task_id"])
-    return {"caps":caps,"requirements":reqs,"policies":policies,"active":dict(active),"usage":sums,
+    visible_receipts=stored_receipts(c) if reqs else ()
+    public_requirements={task:public_value(req,visible_receipts) for task,req in reqs.items()}
+    return {"caps":caps,"requirements":reqs,"public_requirements":public_requirements,
+            "policies":policies,"active":dict(active),"usage":sums,
             "reserve":reserve,"credential_active":dict(credential_active),"credential_usage":credential_usage,
             "inherited":inherited,"inherited_owner":inherited_owner,
             "credential_reserve":credential_reserve,"runner_credentials":credentials,"runner_subjects":subjects,

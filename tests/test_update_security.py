@@ -39,9 +39,10 @@ SUCCESS = (200, 201, 202)
 
 
 def put_json(path: Path, obj: dict) -> None:
-    temporary = path.with_name(path.name + ".test-" + uuid.uuid4().hex)
-    temporary.write_text(json.dumps(obj), encoding="utf-8")
-    os.replace(temporary, path)
+    # Mimic the actual immutable supervisor writer, including its bounded
+    # retry for Windows file handles without delete sharing. A bare replace
+    # can stop the synthetic heartbeat permanently on transient contention.
+    updater.atomic_json(path, obj)
 
 
 def load_json(path: Path) -> dict:
@@ -68,6 +69,7 @@ class Fixture:
         self.managed = managed
         self.instance = "test-" + uuid.uuid4().hex
         self.stop_heartbeat = threading.Event()
+        self.heartbeat_error = None
         self.thread = None
         self.hb_thread = None
         self.server = None
@@ -131,7 +133,8 @@ class Fixture:
         while not self.stop_heartbeat.wait(0.25):
             try:
                 self.beat()
-            except OSError:
+            except (OSError, updater.UpdateError) as error:
+                self.heartbeat_error = type(error).__name__
                 return
 
     def __exit__(self, *exc):
@@ -156,6 +159,8 @@ class Fixture:
         if hasattr(self, "environment"):
             self.environment.stop()
         self.temp.cleanup()
+        if self.heartbeat_error and exc[0] is None:
+            raise AssertionError("Synthetic supervisor heartbeat failed: "+self.heartbeat_error)
 
     def call(self, method, path, token=None, body=None, key=None, headers=None):
         h = {"Accept": "application/json"}
@@ -204,6 +209,11 @@ class Fixture:
         return self.call("POST", "/update/install", token or self.admin,
                          body if body is not None else {"version": version}, **kw)
 
+    def clear_marker(self, name, *, missing_ok=False):
+        # Serialize only the synthetic marker removal, not the subsequent
+        # HTTP assertion; terminal-receipt interleavings stay observable.
+        with self.server.update.lock:
+            updater._retry_windows_sharing(lambda: (self.managed_dir/name).unlink(missing_ok=missing_ok))
     def request_id(self):
         return load_json(self.managed_dir / "request.json")["id"]
 
@@ -219,7 +229,11 @@ class Fixture:
 
 class UpdateApiSecurity(unittest.TestCase):
     def assert_status(self, response, allowed):
-        self.assertIn(response[0], allowed, f"Unexpected HTTP {response[0]}")
+        # Record only exact known gate errors; never emit arbitrary payloads.
+        detail=response[1].get("error") if isinstance(response[1],dict) else None
+        known={"managed supervisor is unavailable","could not persist supervisor control state",
+               "supervisor control state is invalid","board is paused for a verified update; retry after restart"}
+        self.assertIn(response[0], allowed, f"Unexpected HTTP {response[0]} ({detail if isinstance(detail,str) and detail in known else 'unclassified'})")
         return response[1]
 
     def test_normal_server_cannot_install_or_create_pending_job(self):
@@ -376,6 +390,29 @@ class UpdateApiSecurity(unittest.TestCase):
                 allow_return.set()
                 f.server.board.dispatch = original
 
+    def test_fake_heartbeat_writer_survives_reader_contention(self):
+        # The previous fake writer threw WinError5/32 on a held Windows read
+        # handle and permanently stopped heartbeat. The real atomic writer
+        # waits for that reader and never publishes a partial marker.
+        with tempfile.TemporaryDirectory(prefix="fixture-heartbeat-sharing-") as directory:
+            target=Path(directory)/"heartbeat.json"
+            put_json(target,{"instance_id":"synthetic","at":1})
+            started=threading.Event()
+            errors=[]
+            def write():
+                started.set()
+                try:put_json(target,{"instance_id":"synthetic","at":2})
+                except (OSError,updater.UpdateError) as error:errors.append(type(error).__name__)
+            with target.open("rb") as reader:
+                worker=threading.Thread(target=write)
+                worker.start()
+                self.assertTrue(started.wait(3))
+                time.sleep(.12)
+                self.assertEqual(json.loads(reader.read()),{"instance_id":"synthetic","at":1})
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(errors,[])
+            self.assertEqual(load_json(target),{"instance_id":"synthetic","at":2})
     def test_candidate_restarts_frozen_until_durable_marker_release(self):
         with Fixture() as f:
             original = f.task("Preserve through restart")
@@ -403,8 +440,9 @@ class UpdateApiSecurity(unittest.TestCase):
             self.assertEqual(logical_before, logical_db(f.db))
             # The supervisor's explicit durable commit is tested separately;
             # here emulate its removal of the admission markers only.
-            for name in ("quiesced.json", "quiesce.json", "request.json"):
-                (f.managed_dir / name).unlink()
+            with f.server.update.lock:
+                for name in ("quiesced.json", "quiesce.json", "request.json"):
+                    f.clear_marker(name)
             code, result, _ = f.call("GET", "/projects/test-update/tasks/" + original, f.owner)
             self.assertEqual(code, 200)
             self.assertEqual(result["task"]["title"], "Preserve through restart")
@@ -438,7 +476,7 @@ class UpdateApiSecurity(unittest.TestCase):
                 # Keep the durable receipt unchanged while supervisor removes
                 # each control marker in its original safe order.
                 for name in ("quiesce.json", "quiesced.json", "cancel.json"):
-                    (f.managed_dir / name).unlink(missing_ok=True)
+                    f.clear_marker(name, missing_ok=True)
                     s = self.assert_status(f.call("GET", "/update/status", f.admin), (200,))
                     self.assertEqual(s["state"], "verifying")
                     self.assertTrue(s["draining"])
@@ -446,7 +484,7 @@ class UpdateApiSecurity(unittest.TestCase):
                     self.assertFalse(s["can_cancel"])
                     self.assert_status(f.call("POST", "/projects/test-update/tasks/claim-next",
                                               f.worker, {"lease_seconds": 120}), (503,))
-                (f.managed_dir / "request.json").unlink()
+                f.clear_marker("request.json")
                 s = self.assert_status(f.call("GET", "/update/status", f.admin), (200,))
                 self.assertEqual(s["state"], terminal)
                 self.assertEqual(s["request_id"], request_id)

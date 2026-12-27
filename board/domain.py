@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .auth import Auth, AuthError, MEMBER_RE, TOKEN_ID_RE
-from .secret_guard import OAUTH_SECRET, contains_oauth_secret
+from .secret_guard import OAUTH_SECRET, contains_oauth_secret, random_credential_payload
 
 
 class BoardError(Exception):
@@ -1282,7 +1282,7 @@ class Board:
         rid = route_ctx["selected"]["id"] if route_ctx["selected"] else None
         duration = _lease_duration(body)
         branch = _one_line(body.get("branch", ""), "branch", maximum=160)
-        lease_id = secrets.token_urlsafe(32)
+        lease_id = random_credential_payload()
         expires = now + duration
         at = _iso(now)
         cur = c.execute(

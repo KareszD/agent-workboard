@@ -12,7 +12,7 @@ import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from .secret_guard import OAUTH_SECRET, scrub_oauth
+from .secret_guard import OAUTH_SECRET, scrub_oauth, random_credential_payload
 
 
 ROLES = {"admin", "owner", "agent", "viewer"}
@@ -244,7 +244,7 @@ class Auth:
                 raise AuthError(400, "admin tokens are not project-scoped")
         elif not isinstance(project, str) or not project:
             raise AuthError(400, "project is required for non-admin tokens")
-        token = "awb_" + secrets.token_urlsafe(32)
+        token = "awb_" + random_credential_payload()
         token_id = "tok_" + secrets.token_hex(12)
         created = utc_now()
         conn.execute("INSERT INTO auth_tokens (id,digest,name,role,project,created_at) VALUES (?,?,?,?,?,?)",
@@ -361,7 +361,7 @@ class Auth:
                                  (token["id"],)).fetchone()[0]
             if count >= SESSION_LIMIT:
                 raise AuthError(409, "browser session limit reached; sign out on another browser")
-            secret = "aws_" + secrets.token_urlsafe(32)
+            secret = "aws_" + random_credential_payload()
             expires = now + (SESSION_IDLE if remember else SESSION_DAY)
             conn.execute("""INSERT INTO browser_sessions
                 (digest,token_id,created_at,expires_at,persistent) VALUES (?,?,?,?,?)""",
@@ -802,7 +802,7 @@ class Auth:
                 if conn.execute("SELECT count(*) FROM auth_pairings WHERE parent_id=?", (current["id"],)).fetchone()[0] >= 1024:
                     raise AuthError(429, "pairing history limit reached; rotate the human credential")
                 self._credential_capacity(conn,current["member_id"],project)
-                code = "awp_" + secrets.token_urlsafe(32)
+                code = "awp_" + random_credential_payload()
                 pid = "pair_" + secrets.token_hex(16)
                 conn.execute("""INSERT INTO auth_pairings(id,digest,parent_id,member_id,project_id,label,kind,created_at,expires_at)
                     VALUES(?,?,?,?,?,?,?,?,?)""", (pid,hash_token(code),current["id"],current["member_id"],project,label,kind,now,now+ttl))

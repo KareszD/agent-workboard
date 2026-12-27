@@ -348,7 +348,7 @@ class GitDeliveryTest(unittest.TestCase):
         # The request and the maintenance monitor share this gate. Wait for
         # any in-flight marker read before simulating the controller's cleanup.
         # Windows can also retain a transient file handle; bound the retry to
-        # the exact sharing violation rather than ignoring cleanup failures.
+        # the exact Windows sharing/deny-file codes rather than ignoring cleanup failures.
         with self.server.update.lock:
             for name in ("request.json","quiesce.json","quiesced.json"):
                 deadline=time.monotonic()+3
@@ -357,7 +357,7 @@ class GitDeliveryTest(unittest.TestCase):
                         (self.controls/name).unlink(missing_ok=True)
                         break
                     except PermissionError as exc:
-                        if getattr(exc,"winerror",None)!=32 or time.monotonic()>=deadline:
+                        if getattr(exc,"winerror",None) not in (5,32) or time.monotonic()>=deadline:
                             raise
                         time.sleep(0.02)
         invalid={"demo":[{"alias":"a-repo","repository_id":1,"full_name":"Fixture/A","secret":SECRET}],

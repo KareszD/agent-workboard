@@ -48,7 +48,13 @@ class AutonomyCliTests(unittest.TestCase):
 
     def cli(self, token, *args, lease=None, project="demo", expected=0, raw=False):
         p = self.invoke(token, *args, lease=lease, project=project)
-        self.assertEqual(p.returncode, expected, f"Unexpected exit for {args[0]}")
+        # Diagnostic status only, no subprocess stdout/stderr or credentials.
+        status=None
+        if p.returncode!=expected:
+            try:status=json.loads(p.stderr).get("status")
+            except (ValueError,AttributeError):pass
+            if type(status) is not int:status=None
+        self.assertEqual(p.returncode, expected, f"Unexpected exit for {args[0]} (HTTP {status})")
         payload = p.stdout if expected == 0 else p.stderr
         self.assertNotIn(token, payload) if token else None
         return payload if raw else json.loads(payload)

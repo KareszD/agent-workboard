@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.2
+
+- Prevent rare credential issuance collisions with reserved Workboard marker
+  fragments. All opaque bearer, browser session, pairing, lease, MCP session
+  and hosted OAuth payloads use bounded rejection sampling from 32 CSPRNG
+  bytes; existing authentication and metadata redaction stay unchanged.
+  No credential rotation or schema migration is required. If a previously
+  issued response was redacted/unusable, reissue through the authorized path.
+- Use the actual bounded atomic writer in the synthetic supervisor heartbeat
+  fixture so Windows read-handle contention cannot silently stop the fixture.
+  Existing gate/freeze/rollback checks stay strict.
+
 ## 0.5.1
 
 - Stabilize the signed-webhook partial-body and total-deadline security fixture

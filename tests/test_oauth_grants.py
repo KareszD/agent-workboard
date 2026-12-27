@@ -1,7 +1,7 @@
 """Synthetic OAuth core tests; no actual public endpoint or provider connection."""
 import base64
 import hashlib
-import secrets
+from board.secret_guard import random_credential_payload
 import sqlite3
 import tempfile
 import threading
@@ -25,14 +25,14 @@ class OAuthTests(unittest.TestCase):
         self.resource = "https://mcp.example.invalid/mcp"
         self.issuer = "https://auth.example.invalid"
         self.redirect = "https://client.example.invalid/callback"
-        self.session = secrets.token_urlsafe(32)
-        self.verifier = secrets.token_urlsafe(32)
+        self.session = random_credential_payload()
+        self.verifier = random_credential_payload()
         self.store = GrantStore(self.db,issuer=self.issuer,resource=self.resource,clients=[
             Client("fixture",self.redirect,"Fixture",frozenset((READ,WRITE))),
             Client("other","https://other.example.invalid/callback","Other")
         ],authorize=lambda p,s:self.active and p==self.member and (WRITE not in s or self.write),now=lambda:self.now)
         self.params={"response_type":"code","client_id":"fixture","redirect_uri":self.redirect,
-            "resource":self.resource,"scope":READ,"state":secrets.token_urlsafe(16),
+            "resource":self.resource,"scope":READ,"state":random_credential_payload(),
             "code_challenge":base64.urlsafe_b64encode(hashlib.sha256(self.verifier.encode()).digest()).rstrip(b"=").decode(),
             "code_challenge_method":"S256"}
 
@@ -67,7 +67,7 @@ class OAuthTests(unittest.TestCase):
     def test_consent_exact_member_session_and_single_use(self):
         key=self.begin()
         self.assert_error("access_denied",self.consent,key,principal=self.other)
-        self.assert_error("access_denied",self.consent,key,browser_session_binding=secrets.token_urlsafe(32))
+        self.assert_error("access_denied",self.consent,key,browser_session_binding=random_credential_payload())
         result=self.consent(key,approve=False)
         self.assertEqual(result["error"],["access_denied"])
         self.assertEqual(result["iss"],[self.issuer])
@@ -81,7 +81,7 @@ class OAuthTests(unittest.TestCase):
             self.assert_error(err,self.begin,**kw)
         code=self.code()
         for kw,err in [({"redirect_uri":None},"invalid_request"),({"redirect_uri":self.redirect+"/"},"invalid_client"),
-            ({"resource":"https://other.invalid/mcp"},"invalid_grant"),({"code_verifier":secrets.token_urlsafe(32)},"invalid_grant"),
+            ({"resource":"https://other.invalid/mcp"},"invalid_grant"),({"code_verifier":random_credential_payload()},"invalid_grant"),
             ({"client_id":"other","redirect_uri":"https://other.example.invalid/callback"},"invalid_grant")]:
             self.assert_error(err,self.exchange,code,**kw)
         token=self.exchange(code)["access_token"]

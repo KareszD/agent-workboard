@@ -4,7 +4,6 @@ import hashlib
 import http.client
 import json
 import os
-import secrets
 import shutil
 import ssl
 import subprocess
@@ -21,6 +20,7 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import boardctl
 from board.http import WorkboardServer
+from board.secret_guard import random_credential_payload
 from browser_invitation_smoke import Browser,CHROME
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -106,8 +106,8 @@ class BrowserHosted(unittest.TestCase):
         self.assertTrue(browser.js("document.querySelector('#modal-body').innerText.includes('not a verified ChatGPT connection')"))
         self.assertTrue(browser.js("document.querySelector('#modal-body').innerText.includes("+json.dumps(resource)+")"))
         self.assertFalse(browser.js("document.querySelector('#modal-body').innerText.includes("+json.dumps(member["token"])+")"))
-        verifier=secrets.token_urlsafe(32)
-        state=secrets.token_urlsafe(24)
+        verifier=random_credential_payload()
+        state=random_credential_payload()
         params={"response_type":"code","client_id":"fixture","redirect_uri":redirect,"resource":resource,
                 "scope":"workboard:read workboard:conversation.read","state":state,
                 "code_challenge":base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode(),

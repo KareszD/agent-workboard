@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass
 from contextlib import contextmanager
 from urllib.parse import urlsplit, urlencode
-from .secret_guard import BOARD_CREDENTIAL
+from .secret_guard import BOARD_CREDENTIAL, random_credential_payload
 
 READ = "workboard:read"
 WRITE = "workboard:request"
@@ -198,7 +198,7 @@ class GrantStore:
         if not self.allowed(principal, scope):
             raise OAuthError("access_denied")
         now = self.now()
-        key = "awq_" + secrets.token_urlsafe(32)
+        key = "awq_" + random_credential_payload()
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             self.cleanup(db, now)
@@ -234,7 +234,7 @@ class GrantStore:
             elif not approve or not self.allowed(principal, scope):
                 result["error"] = "access_denied"
             else:
-                code, grant = "awc_" + secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+                code, grant = "awc_" + random_credential_payload(), random_credential_payload()
                 db.execute("INSERT INTO oauth_grants VALUES(?,?,?,?,?,?,?,?,0)", (
                     grant, c.client_id, principal.member_id, principal.credential_id,
                     principal.project, self.resource, row["scopes"], now+3600))
@@ -269,7 +269,7 @@ class GrantStore:
                     or not self.allowed(self.principal(row), self.scopes(row["scopes"], c))):
                 raise OAuthError("invalid_grant")
             db.execute("DELETE FROM oauth_codes WHERE digest=?", (hash_key(params["code"]),))
-            token = "awo_" + secrets.token_urlsafe(32)
+            token = "awo_" + random_credential_payload()
             ttl = min(900, int(row["expires"]-now))
             if ttl < 1:
                 raise OAuthError("invalid_grant")

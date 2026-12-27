@@ -316,8 +316,9 @@ class ManagedBrowserSession(unittest.TestCase):
             self.assertEqual(f.call("POST","/session/login",f.admin,{"remember":True},headers=current)[0],503)
             with closing(sqlite3.connect(f.db)) as conn:
                 self.assertEqual(conn.execute("SELECT * FROM browser_sessions").fetchall(),before)
-            for name in ("quiesce.json","quiesced.json","request.json"):
-                (f.managed_dir/name).unlink()
+            with f.server.update.lock:
+                for name in ("quiesce.json","quiesced.json","request.json"):
+                    f.clear_marker(name)
             self.assertEqual(f.call("POST","/session/logout",body={},headers=current)[0],200)
             self.assertEqual(f.call("GET","/me",headers={"Cookie":cookie})[0],401)
 

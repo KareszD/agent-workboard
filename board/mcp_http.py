@@ -21,6 +21,7 @@ if __package__ in (None, ""):
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import boardctl
 from board import mcp
+from board.secret_guard import random_credential_payload
 
 TOKEN = re.compile(r"awb_[A-Za-z0-9_-]{43}\Z")
 SESSION = re.compile(r"[A-Za-z0-9_-]{43}\Z")
@@ -89,7 +90,7 @@ class HttpServer(ThreadingHTTPServer):
             self.prune()
             if len(self.sessions) >= MAX_SESSIONS:
                 return None
-            value = secrets.token_urlsafe(32)
+            value = random_credential_payload()
             self.sessions[digest(value)] = (digest(token), version, False,
                                              time.monotonic() + SESSION_SECONDS)
             return value

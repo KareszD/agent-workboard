@@ -4,7 +4,7 @@ import hashlib
 import http.client
 import json
 import os
-import secrets
+from board.secret_guard import random_credential_payload
 import socket
 import time
 import tempfile
@@ -51,9 +51,9 @@ class HostedTests(unittest.TestCase):
         self.viewer=self.invite("demo","Fixture Reader","viewer")
         self.other=self.invite("other","Other Maker","agent")
         self.cookie,self.identity=self.login(self.member["credential"]["token"])
-        self.verifier=secrets.token_urlsafe(32)
+        self.verifier=random_credential_payload()
         self.params={"response_type":"code","client_id":CLIENT,"redirect_uri":REDIRECT,"resource":RESOURCE,"scope":READ,
-             "state":secrets.token_urlsafe(24),"code_challenge":base64.urlsafe_b64encode(hashlib.sha256(self.verifier.encode()).digest()).rstrip(b"=").decode(),
+             "state":random_credential_payload(),"code_challenge":base64.urlsafe_b64encode(hashlib.sha256(self.verifier.encode()).digest()).rstrip(b"=").decode(),
              "code_challenge_method":"S256"}
 
     def invite(self,project,name,role):
@@ -411,7 +411,7 @@ class HostedTests(unittest.TestCase):
         self.assertEqual(self.browser("consent",{"consent_id":key,"approve":False})[0],200)
         self.assertEqual(self.browser("consent",{"consent_id":key,"approve":True})[0],400)
         code=self.code()
-        self.assertEqual(self.exchange(code,code_verifier=secrets.token_urlsafe(32))[0],400)
+        self.assertEqual(self.exchange(code,code_verifier=random_credential_payload())[0],400)
         self.assertEqual(self.exchange(code,resource=RESOURCE+"/")[0],400)
         outcomes=[]
         def attempt():outcomes.append(self.exchange(code)[0])

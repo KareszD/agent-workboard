@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add read-only `GET /api/v1/projects/{project}/review` (full submissions
+  awaiting a decision) and `GET .../tasks/{task}/activity` (compact task
+  timeline). No schema changes.
+
 ## 0.5.5
 
 - Fix manual update checks so an explicit owner/administrator refresh can

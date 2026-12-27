@@ -230,6 +230,10 @@ The CLI appends `/api/v1` to the base service URL. One per-project token is used
 | GET `/projects/{project}/stats` | Counters including active leases |
 | GET `/projects/{project}/workers` | Worker/lease status |
 | GET `/projects/{project}/events?since=0&limit=30` | Incremental event history |
+| GET `/projects/{project}/review?limit=50&offset=0` | Submissions awaiting a human decision, oldest first |
+| GET `/projects/{project}/tasks/{task}/activity?limit=50` | Human-readable task timeline, newest first |
+
+Both `review` and `activity` are read-only for any project role, including viewers: they never reap leases or update worker presence. `review` returns `{"project","tasks","total"}` with full task views of `review`/`playtest` tasks, ordered by `review_evidence.submitted_at` (fallback `updated_at`); `limit` is 1–100 and `total` counts every waiting task. `activity` returns `{"project","task_id","events":[{"id","type","actor","at","summary"}]}`; `limit` is 1–100, and heartbeat and execution-telemetry events are left out (they remain in `events`). Both replace recognizable credentials and lease receipts with `[REDACTED]`; this pattern guard is not a universal secret scanner.
 
 The CLI emits a single compact JSON value on stdout by default (or indented JSON with `--pretty`). `list` and `next` omit descriptions and bulky comments unless `--full` is used. Use `show` for a single task. Example *illustrative*, not a live receipt:
 

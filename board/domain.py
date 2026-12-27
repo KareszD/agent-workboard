@@ -1842,6 +1842,9 @@ class Board:
         from .collaboration import event_snapshot, fresh_principal, handle_messages, is_message_read, is_message_write
         if method == "GET" and tail == ["events", "feed"]:
             return event_snapshot(self, project_id, query, principal)
+        if tail == ["review"] or (len(tail) == 3 and tail[0] == "tasks" and tail[2] == "activity"):
+            from . import review_activity
+            return review_activity.handle(self, method, project_id, tail, query, principal)
         if is_message_read(method, tail):
             c = self._connect()
             try:

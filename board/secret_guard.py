@@ -47,3 +47,30 @@ def scrub_oauth(value):
     if isinstance(value,(list,tuple)):
         return [scrub_oauth(v) for v in value]
     return value
+
+
+# Read-only views of board text redact rather than reject, so ordinary words
+# must survive: "sk-" needs a leading boundary and a bare receipt mixed case.
+VISIBLE_SECRET = re.compile(
+    r"(?i:awb_|aws_|awp_|awo_|awc_|awq_)[A-Za-z0-9_-]{20,}"
+    r"|(?i:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}"
+    r"|(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}"
+    r"|-----BEGIN [^-]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [^-]{0,40}PRIVATE KEY-----|\Z)"
+    r"|(?i:bearer )[A-Za-z0-9._~+/-]{16,}"
+    r"|(?<![A-Za-z0-9_-])(?=[a-z0-9_-]{0,42}[A-Z])(?=[A-Z0-9_-]{0,42}[a-z])"
+    r"[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"
+)
+
+
+def redact_visible(value, receipts=()):
+    """Redact exact live lease receipts and credential shapes from a JSON view."""
+    if isinstance(value,str):
+        for receipt in receipts:
+            if receipt:
+                value=value.replace(receipt,"[REDACTED]")
+        return VISIBLE_SECRET.sub("[REDACTED]",value)
+    if isinstance(value,dict):
+        return {k:redact_visible(v,receipts) for k,v in value.items() if redact_visible(k,receipts)==k}
+    if isinstance(value,(list,tuple)):
+        return [redact_visible(v,receipts) for v in value]
+    return value

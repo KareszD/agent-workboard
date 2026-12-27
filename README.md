@@ -568,8 +568,11 @@ from a newer incompatible application version safe to run on an older release.
 
 The UI can show when a newer stable GitHub release is available. The owner
 view checks fixed, public metadata for this repository on sign-in/visit;
-the server caches the result (including failures) for twelve hours. There is
-also a manual check, which may reuse that cache. No background polling occurs
+the server caches automatic checks (including failures) for twelve hours.
+An explicit manual check revalidates the public release after a shared
+90-second cooldown from the last attempt. Concurrent taps share one refresh;
+a failed refresh shows the last known release but cannot authorize installation.
+No background polling occurs
 without a signed-in owner visit, and the request sends no board token, project
 or task data. GitHub does see normal HTTPS requests from the host. To entirely
 disable outbound release checks, set `BOARD_UPDATE_CHECKS=off` before starting

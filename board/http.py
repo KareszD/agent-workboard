@@ -448,8 +448,12 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["version", "check"] and method == "POST":
             if principal.get("role") not in {"admin", "owner"}:
                 raise AuthError(403, "owner or administrator permission required")
+            if query or set(body) - {"mode"} or body.get("mode", "manual") not in ("manual", "automatic"):
+                raise AuthError(400, "version check accepts only manual or automatic mode")
             from .version import get_version
-            return 200, get_version(check=True)
+            # Empty POST remains the established explicit manual API. The
+            # browser daily wake sends automatic mode to keep the shared TTL.
+            return 200, get_version(check=True, manual=body.get("mode", "manual") == "manual")
         if parts == ["projects"]:
             if method == "GET":
                 return 200, board.projects(principal)

@@ -1,4 +1,6 @@
+import concurrent.futures
 import json
+import threading
 import os
 import unittest
 from unittest.mock import MagicMock, patch
@@ -71,6 +73,66 @@ class VersionTests(unittest.TestCase):
                 self.assertEqual(version.get_version(check=True)["latest_version"], "0.2.0")
                 self.assertEqual(version.get_version(check=True)["latest_version"], "0.3.0")
             self.assertEqual(fetch.call_count, 2)
+
+    def test_manual_refresh_replaces_old_release_without_waiting_twelve_hours(self):
+        with patch.object(version, "installed_version", return_value="0.5.2"), \
+                patch.object(version, "_fetch_release", side_effect=[stable("v0.5.2"), stable("v0.5.3")]) as fetch:
+            self.assertFalse(version.get_version(check=True)["update_available"])
+            # Simulate the real stale cache: old enough for manual refresh,
+            # but still <12h automatic TTL. No sleep/network in the fixture.
+            version._cached_at -= version.MANUAL_COOLDOWN_SECONDS + 1
+            self.assertEqual(version.get_version(check=True)["latest_version"], "0.5.2")
+            refreshed = version.get_version(check=True, manual=True)
+            self.assertEqual(refreshed["latest_version"], "0.5.3")
+            self.assertTrue(refreshed["update_available"])
+            self.assertEqual(refreshed["check_action"], "attempted")
+            self.assertEqual(refreshed["last_success_at"], refreshed["checked_at"])
+            self.assertEqual(version.get_version()["latest_version"], "0.5.3")
+            self.assertNotIn("check_action", version.get_version())
+            again=version.get_version(check=True, manual=True)
+            self.assertEqual(again["check_action"], "cooldown")
+            self.assertTrue(1 <= again["retry_after_seconds"] <= version.MANUAL_COOLDOWN_SECONDS)
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_simultaneous_manual_checks_share_one_network_attempt(self):
+        entered=threading.Event(); release=threading.Event(); barrier=threading.Barrier(8)
+        def fetch_once():
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return stable("v0.2.0")
+        def tap():
+            barrier.wait(timeout=5)
+            return version.get_version(check=True,manual=True)
+        with patch.object(version,"_fetch_release",side_effect=fetch_once) as fetch:
+            with concurrent.futures.ThreadPoolExecutor(8) as pool:
+                futures=[pool.submit(tap) for _ in range(8)]
+                try:self.assertTrue(entered.wait(5))
+                finally:release.set()
+                values=[f.result(timeout=5) for f in futures]
+            self.assertEqual(sum(r["check_action"]=="attempted" for r in values),1)
+            self.assertEqual(sum(r["check_action"]=="cooldown" for r in values),7)
+            self.assertTrue(all(r["latest_version"]=="0.2.0" for r in values))
+            fetch.assert_called_once()
+
+    def test_failed_manual_refresh_retains_last_known_metadata_but_disables_install(self):
+        with patch.object(version,"_fetch_release",side_effect=[stable("v0.2.0"),URLError("offline"),stable("v0.3.0")]) as fetch:
+            good=version.get_version(check=True,manual=True)
+            version._cached_at-=version.MANUAL_COOLDOWN_SECONDS+1
+            failed=version.get_version(check=True,manual=True)
+            self.assertEqual(failed["check_status"],"offline")
+            self.assertEqual(failed["latest_version"],good["latest_version"])
+            self.assertEqual(failed["release_url"],good["release_url"])
+            self.assertEqual(failed["last_success_at"],good["last_success_at"])
+            self.assertFalse(failed["update_available"])
+            self.assertEqual(version.get_version()["check_status"],"offline")
+            self.assertEqual(version.get_version(check=True,manual=True)["check_action"],"cooldown")
+            self.assertEqual(version.get_version(check=True)["check_status"],"offline")
+            self.assertEqual(fetch.call_count,2)
+            version._cached_at-=version.MANUAL_COOLDOWN_SECONDS+1
+            recovered=version.get_version(check=True,manual=True)
+            self.assertEqual(recovered["latest_version"],"0.3.0")
+            self.assertTrue(recovered["update_available"])
+            self.assertEqual(fetch.call_count,3)
 
     def test_fetch_is_fixed_bounded_and_no_bearer(self):
         opener = MagicMock()

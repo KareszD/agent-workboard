@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,9 @@ RELEASES_URL = "https://github.com/KareszD/agent-workboard/releases"
 LATEST_API = "https://api.github.com/repos/KareszD/agent-workboard/releases/latest"
 VERSION_FILE = Path(__file__).resolve().parents[1] / "VERSION"
 CACHE_SECONDS = 12 * 60 * 60
+# Shared across automatic/manual callers and all projects. Limit outbound
+# attempts to at most 40 per hour per running board even after failures.
+MANUAL_COOLDOWN_SECONDS = 90
 MAX_RESPONSE_BYTES = 262144
 # Stable semantic versions only. A bounded digit count also avoids giant ints.
 _STABLE = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
@@ -79,8 +83,14 @@ def _checks_enabled() -> bool:
     }
 
 
-def get_version(check: bool = False) -> dict:
-    """GET is local/cache-only. An explicit check can contact public GitHub."""
+def get_version(check: bool = False, *, manual: bool = False) -> dict:
+    """GET stays cache-only; manual checks bypass the long TTL, not cooldown.
+
+    The lock spans the bounded fixed-origin fetch, preventing concurrent
+    refreshes. The shared completion timestamp limits every caller, including
+    automatic checks and failed attempts. Manual response hints are transient;
+    they never change install eligibility or persisted domain state.
+    """
     global _cached, _cached_at
     current = installed_version()
     baseline = _default(current)
@@ -90,8 +100,14 @@ def get_version(check: bool = False) -> dict:
         cache_matches = _cached is not None and _cached["installed_version"] == current
         if not check:
             return dict(_cached) if cache_matches else baseline
-        if cache_matches and time.monotonic() - _cached_at < CACHE_SECONDS:
-            return dict(_cached)
+        if cache_matches:
+            age = max(0.0, time.monotonic() - _cached_at)
+            ttl = MANUAL_COOLDOWN_SECONDS if manual else CACHE_SECONDS
+            if age < ttl:
+                result = dict(_cached)
+                if manual:
+                    result.update(check_action="cooldown", retry_after_seconds=math.ceil(ttl-age))
+                return result
         try:
             release = _fetch_release()
             tag = release.get("tag_name")
@@ -114,6 +130,14 @@ def get_version(check: bool = False) -> dict:
         except (ValueError, TypeError):
             result = {**baseline, "check_status": "error"}
         result["checked_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        if result["check_status"] == "ok":
+            result["last_success_at"] = result["checked_at"]
+        elif cache_matches and _cached.get("latest_version"):
+            # Keep the last known verified metadata for display, but never
+            # claim it is current or enable installation after a failed check.
+            result.update(latest_version=_cached["latest_version"],
+                          release_url=_cached["release_url"],
+                          last_success_at=_cached.get("last_success_at") or (_cached.get("checked_at") if _cached.get("check_status")=="ok" else None))
         _cached = result
         _cached_at = time.monotonic()
-        return dict(result)
+        return {**result, "check_action":"attempted"} if manual else dict(result)

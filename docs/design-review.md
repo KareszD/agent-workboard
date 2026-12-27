@@ -164,7 +164,7 @@ loop.
 ### Documentation
 
 - `README.md` now explains the product, quickstart, first loop and extension
-  points in 184 lines instead of 743. Deep deployment, backup, restore and
+  points in 188 lines instead of 743. Deep deployment, backup, restore and
   managed-update detail lives in [operations](operations.md).
 - A new opt-in Chrome smoke (`tests/browser_unslop_smoke.py`) covers the
   redesigned daily loop, command palette, task timeline, inline approval and
@@ -205,6 +205,15 @@ Checked on the integrated branch with disposable local data only:
   wide tables, tab strips) stay inside their containers.
 - **Contrast:** main token pairs measure 5.53–15.25:1 in light and 6.70–15.93:1
   in dark.
+- **Post-review fixes:** an independent adversarial review of the integrated
+  diff found no Critical or auth/secret-exposure issue. The actionable findings
+  were fixed and rechecked: posting a note now clears the form (covered by the
+  extended browser smoke), the Overview treats eligible workflow gates as
+  **Owner gate** items instead of owner holds and uses an honest fallback when
+  task rows are unavailable, drawer actions use the fresh task detail rather
+  than a stale redacted review copy, Mission-control drawers can open the
+  approval modal again, and redaction no longer mangles ordinary phrases such as
+  "bearer token handling" or 43-character camel-case identifiers.
 
 ## Not done / limits
 
@@ -217,10 +226,12 @@ Checked on the integrated branch with disposable local data only:
 - On mobile the top app bar still uses a second row for Refresh, Invite and New
   task; it wraps cleanly at 390 px but is a candidate for a future overflow
   menu.
-- For owners and admins, Overview "Needs your attention" item names and the
-  command palette's task search read the task list on demand. Like opening the
-  Work queue, that read may expire a lease whose time has just run out; viewer
-  sessions never trigger it and keep stored-status labels instead.
+- For owners and admins, Overview "Needs your attention" item names (re-read
+  on each refresh, now in parallel with the live feed) and the command palette's
+  task search read the task list on demand. Like opening the Work queue, that
+  read may expire a lease whose time has just run out; viewer sessions never
+  trigger it and keep stored-status labels instead. Very large projects may
+  prefer the stored-status fallback if that read becomes expensive.
 - `GET /projects/{project}/review` returns at most 100 full task views per
   request (the UI uses the default 50) and redacts credential-shaped text by
   pattern before returning it (tuned so ordinary phrases such as

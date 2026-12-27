@@ -60,7 +60,9 @@
     const target=$("grants"); target.replaceChildren();
     for (const grant of data.grants) {
       const row=document.createElement("li"), text=document.createElement("span");
-      text.textContent=grant.client+" — "+grant.scopes+" until "+new Date(grant.expires*1000).toLocaleString()+(grant.revoked?" (revoked)":"");
+      const status={revoked:"Revoked",credential_invalid:"Original member credential or client no longer authorized",
+        awaiting_exchange:"Approved; waiting for token exchange",access_issued:"Access token issued",access_expired:"No current access token"}[grant.state]||"Status unavailable";
+      text.textContent=grant.client+" - "+grant.scopes+" - "+status+" - Grant until "+new Date(grant.expires*1000).toLocaleString()+(grant.state==="access_issued"&&grant.access_expires?" - Access token until "+new Date(grant.access_expires*1000).toLocaleString():"");
       row.append(text);
       if(!grant.revoked) {
         const button=document.createElement("button");button.type="button";button.textContent="Revoke";
@@ -73,7 +75,7 @@
       }
       target.append(row);
     }
-    msg(data.grants.length?"Manage your active and recently revoked connection grants.":"No connector grants for this project.");
+    msg(data.grants.length?"Grant status reflects authorization and token expiry, not whether the connector is currently online.":"No connector grants for this project.");
   }
   async function finish(approve) {
     if(busy||!consentId)return; busy=true; $("approve").disabled=true; $("deny").disabled=true;

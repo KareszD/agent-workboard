@@ -306,10 +306,41 @@ class GrantStore:
     def list_member(self, principal):
         if not self.allowed(principal, (READ,)):
             raise OAuthError("access_denied")
+        now=self.now()
         with self.db() as db:
-            rows = db.execute("SELECT id,client,scopes,expires,revoked FROM oauth_grants WHERE member=? AND project=? AND resource=? AND expires>? ORDER BY expires DESC LIMIT 100",
-                              (principal.member_id,principal.project,self.resource,self.now())).fetchall()
-        return [dict(row) for row in rows]
+            rows = db.execute("""SELECT g.*, (SELECT MAX(a.expires) FROM oauth_access a WHERE a.grant_id=g.id) AS access_expires,
+                                    EXISTS(SELECT 1 FROM oauth_codes c WHERE c.grant_id=g.id AND c.expires>?) AS pending_code
+                                 FROM oauth_grants g WHERE g.member=? AND g.project=? AND g.resource=? AND g.expires>?
+                                 ORDER BY g.expires DESC LIMIT 100""",
+                              (now,principal.member_id,principal.project,self.resource,now)).fetchall()
+        # A grant row is not a live connection. Check its original credential,
+        # registered client, granted scope and issued access expiry. No provider
+        # query, token value, parent credential id or session is disclosed.
+        valid={}
+        result=[]
+        for row in rows:
+            p=self.principal(row)
+            if row["revoked"]:
+                state="revoked"
+            else:
+                key=(p,row["client"],row["scopes"])
+                if key not in valid:
+                    try:
+                        valid[key]=self.allowed(p,self.scopes(row["scopes"],self.registered(row["client"])))
+                    except OAuthError:
+                        valid[key]=False
+                if not valid[key]:
+                    state="credential_invalid"
+                elif row["access_expires"] is not None and row["access_expires"]>now:
+                    state="access_issued"
+                elif row["pending_code"]:
+                    state="awaiting_exchange"
+                else:
+                    state="access_expired"
+            output={k:row[k] for k in ("id","client","scopes","expires","revoked","access_expires")}
+            output["state"]=state
+            result.append(output)
+        return result
 
     def revoke_member(self, grant_id, *, principal):
         """Owner UI must verify its browser member/session/CSRF before this call."""

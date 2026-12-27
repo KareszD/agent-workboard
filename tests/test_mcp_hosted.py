@@ -183,6 +183,40 @@ class HostedTests(unittest.TestCase):
         self.assertNotEqual(task,payload(b)["task"]["id"])
         self.assertEqual(self.a.request("GET","/projects/demo/tasks")[0]["total"],2)
 
+    def test_grant_list_reports_authorization_not_invented_live_connection(self):
+        import sqlite3
+        from contextlib import closing
+        code=self.code()
+        status,body,_=self.browser("grants")
+        self.assertEqual(status,200,body)
+        grant=body["grants"][0]
+        gid=grant["id"]
+        self.assertEqual("awaiting_exchange",grant["state"])
+        self.assertIsNone(grant["access_expires"])
+        status,b,_=self.exchange(code)
+        self.assertEqual(status,200,b)
+        token=b["access_token"]
+        def view():
+            s,b,_=self.browser("grants")
+            self.assertEqual(s,200,b)
+            g=next(x for x in b["grants"] if x["id"]==gid)
+            for private in (token,code,self.member["credential"]["id"],self.member["credential"]["token"]):
+                self.assertNotIn(private,json.dumps(g))
+            return g
+        self.assertEqual("access_issued",view()["state"])
+        self.assertGreater(view()["access_expires"],time.time())
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("UPDATE oauth_access SET expires=1 WHERE grant_id=?",(gid,))
+            db.commit()
+        self.assertEqual("access_expired",view()["state"])
+        mid=self.member["member"]["id"]
+        replacement=self.a.request("POST","/projects/demo/members/"+mid+"/credentials",{})[0]["credential"]
+        self.a.request("DELETE","/projects/demo/credentials/"+self.member["credential"]["id"])
+        self.cookie,self.identity=self.login(replacement["token"])
+        self.assertEqual("credential_invalid",view()["state"])
+        self.assertEqual(200,self.browser("revoke-grant",{"grant_id":gid})[0])
+        self.assertEqual("revoked",view()["state"])
+
     def test_hosted_reads_project_expiry_without_worker_or_lease_mutation(self):
         import sqlite3
         from contextlib import closing

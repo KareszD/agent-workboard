@@ -143,6 +143,13 @@ class HostedTests(unittest.TestCase):
         self.assertTrue(b["result"]["isError"])
         s,b,_=self.rpc(call(4,"workboard_create_task",args,modern=True),token)
         self.assertEqual(payload(b)["task"]["id"],tid)
+        # Access tokens expire and a member reconnects. Exact retries across
+        # grants of the same credential/client/project must not duplicate.
+        fresh_token=self.token(READ+" "+WRITE)
+        s,b,_=self.rpc(call(4,"workboard_create_task",args,modern=True),fresh_token)
+        self.assertEqual(payload(b)["task"]["id"],tid)
+        s,b,_=self.rpc(call(4,"workboard_create_task",{**args,"title":"conflict"},modern=True),fresh_token)
+        self.assertTrue(b["result"]["isError"])
         task=self.a.request("GET","/projects/demo/tasks/"+tid)[0]["task"]
         self.assertEqual(task["requester"]["member_id"],self.member["member"]["id"])
         self.assertEqual(self.a.request("GET","/projects/demo/tasks")[0]["total"],1)

@@ -164,3 +164,5 @@ verified supported connector-account setup.
 Tests: `python -m unittest discover -s tests -p test_mcp_prefix.py -v`.
 RFC references: https://www.rfc-editor.org/rfc/rfc8414 and
 https://www.rfc-editor.org/rfc/rfc9728.
+
+An exact retry after reconnecting with the same human credential, client and project keeps the same idempotency fence, rather than starting a new write namespace for every short-lived token.

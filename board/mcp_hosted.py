@@ -411,7 +411,7 @@ class HostedBridge(mcp.Bridge):
         try:
             self.h.server.update.assert_admission(method,parts)
             if method=="POST":
-                key="oauth:"+hashlib.sha256((self.grant["grant_id"]+":"+request_id).encode()).hexdigest()
+                key="oauth:"+hashlib.sha256(mcp.compact_json([self.grant["client_id"],self.actual["member_id"],self.actual["project"],request_id]).encode()).hexdigest()
                 fingerprint=hashlib.sha256(json.dumps([method,parts,query,body],sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
                 cached=auth.reserve_request(self.actual["id"],key,fingerprint)
                 if cached:

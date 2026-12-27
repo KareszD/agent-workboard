@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.4
+
+- Optional local T3 Code adapter for an explicitly authorized worker:
+  read-only connection check and dispatch plan, one eligible compact
+  claim with a durable keyed workflow run, status, recovery and stop.
+  Workboard continues to own task eligibility, the lease fence and
+  human review; no server-side agent launcher or model-provider integration.
+- Reviewed source-only T3 workflow template with trusted local checkout,
+  worktree and provider configuration, bounded structured evidence output,
+  no automatic triggers or resumes, and fail-closed unconfigured/invalid
+  input behavior. The browser provides setup commands without executing them.
+- Private durable adapter reconciliation state, scoped board access,
+  credential-free workflow input, and mandatory review/playtest handoff.
+  No automatic T3 installation, provider sign-in, approval, push or deployment.
+- Offline template contract regression and T3 adapter tests in CI/release
+  gating. Existing API, database schema, browser sessions and immutable
+  managed updater compatibility are unchanged.
+
 ## 0.2.3
 
 - Model-free agent coordination: scoped compact task context, bounded

@@ -111,3 +111,18 @@ dialog{background:var(--surface);color:var(--ink);border:1px solid var(--line);p
 .hook-list dt{font-weight:700;font-size:13px}.hook-list dd{margin:3px 0 0;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
 @media(max-width:760px){.autonomy-flow{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:370px){.autonomy-flow{grid-template-columns:1fr}}
+
+/* Optional T3 adapter: no activation occurs from the browser. */
+.t3-panel{margin-bottom:15px;min-width:0}
+.t3-panel .panel-heading{align-items:flex-start;flex-wrap:wrap}
+.t3-overview{display:flex;align-items:stretch;gap:8px;margin:17px 0}
+.t3-overview>div:not(.t3-arrow){flex:1;min-width:0;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.t3-overview strong,.t3-overview span{display:block;overflow-wrap:anywhere}
+.t3-overview span{color:var(--muted);font-size:12px}
+.t3-arrow{flex:none;padding:0 3px;display:grid;place-items:center;color:var(--muted);font-size:16px}
+.t3-panel .setup-step{margin-top:16px!important}
+.t3-command{margin-top:14px}
+.t3-command .micro-label{margin-bottom:5px}
+.t3-command .help{margin:0 0 7px}
+@media(max-width:540px){.t3-overview{display:grid;grid-template-columns:1fr;gap:4px}.t3-arrow{height:15px;transform:rotate(90deg)}}
+.t3-mapping{margin:12px 0;min-width:0}.t3-mapping dd{overflow-wrap:anywhere}

@@ -41,7 +41,7 @@ class BrowserAutonomy(InvitationContract):
                 browser.navigate(url, 390 if kind != "root" else 1440, 900)
                 browser.login(self.admin)
                 browser.js("document.querySelector('[data-view=setup]').click()")
-                browser.wait_js("!!document.querySelector('.autonomy-panel') && !!document.querySelector('.hook-panel') && !!document.querySelector('.member-panel')", "setup automation")
+                browser.wait_js("!!document.querySelector('.autonomy-panel') && !!document.querySelector('.hook-panel') && !!document.querySelector('.t3-panel') && !!document.querySelector('.member-panel')", "setup automation and T3 adapter")
                 self.assertEqual(len(browser.js("Array.from(document.querySelectorAll('.autonomy-flow li')).map(li => li.querySelector('strong').textContent)")), 4)
                 self.assert_copy(browser, "setup-wait", "boardctl.py wait-claim --wait-seconds 120", self.admin, worker)
                 self.assert_copy(browser, "setup-skill", "boardctl.py skill", self.admin, worker)
@@ -50,7 +50,7 @@ class BrowserAutonomy(InvitationContract):
                 self.assertIn("BOARD_PROJECT='"+browser.js("state.project")+"'", shell)
                 self.assertIn("boardctl.py doctor", shell)
                 # All examples are actual UI controls; open the disclosed examples.
-                for d in ("windows", "context", "hooks", "manual"):
+                for d in ("windows", "context", "hooks", "manual", "t3"):
                     browser.js("document.querySelector('[data-setup-detail="+d+"] summary').click()")
                     browser.wait_js("document.querySelector('[data-setup-detail="+d+"]').open", d)
                 self.assert_copy(browser, "setup-ps", "$env:BOARD_URL = '"+base+"'", self.admin, worker)
@@ -62,12 +62,28 @@ class BrowserAutonomy(InvitationContract):
                                      ("setup-hook-review", "hook review T-1")):
                     self.assert_copy(browser, key, command, self.admin, worker)
                 self.assert_copy(browser, "setup-leases", "heartbeat T-1", self.admin, worker)
+                # T3 setup is explicitly local and inert in the browser.
+                self.assert_copy(browser, "setup-t3-template", "boardctl.py t3 template", self.admin, worker)
+                for sub in ("doctor", "plan", "run", "status", "resume", "stop"):
+                    copied = self.assert_copy(browser, "setup-t3-"+sub,
+                                              "boardctl.py t3 "+sub, self.admin, worker)
+                    self.assertIn('--workflow "agent-workboard"', copied)
+                    self.assertIn('--t3 "/absolute/path/to/t3"', copied)
+                    self.assertIn('--base-dir "/absolute/path/to/t3-data"', copied)
+                    self.assertEqual("--authorize-start" in copied, sub in ("run", "resume"))
+                    self.assertEqual("--state" in copied, sub in ("run", "status", "resume", "stop"))
+                self.assertTrue(browser.js("Array.from(document.querySelectorAll('.t3-panel button')).every(b=>b.hasAttribute('data-copy'))"))
+                self.assertTrue(browser.js("document.querySelector('.t3-panel').innerText.includes('Local setup required')"))
+                self.assertIn(base, browser.js("document.querySelector('.t3-mapping').innerText"))
+                self.assertIn(browser.js("state.project"), browser.js("document.querySelector('.t3-mapping').innerText"))
+
+
                 # Periodic render must preserve the open examples.
                 browser.js("render()")
                 self.assertTrue(browser.js("Array.from(document.querySelectorAll('[data-setup-detail]')).every(d=>d.open)"))
                 # No automation card, code block, or explicit copy control may
                 # extend beyond the actual viewport, including on mobile.
-                self.assertTrue(browser.js("""Array.from(document.querySelectorAll('.autonomy-panel,.hook-panel,.setup-grid .code-wrap,.setup-grid .copy,.autonomy-panel .copy')).every(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.left>=-1&&r.right<=innerWidth+1})"""), "setup clipped")
+                self.assertTrue(browser.js("""Array.from(document.querySelectorAll('.autonomy-panel,.hook-panel,.t3-panel,.t3-panel .code-wrap,.t3-panel .copy,.setup-grid .code-wrap,.setup-grid .copy,.autonomy-panel .copy')).every(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.left>=-1&&r.right<=innerWidth+1})"""), "setup clipped")
                 # Opening or copying setup instructions must not mutate tasks
                 # or invoke new model/claim operations.
                 status, result, _ = self.req("GET", f"/projects/{a}/stats", token=self.admin)
@@ -78,13 +94,13 @@ class BrowserAutonomy(InvitationContract):
                 browser.wait_js("!!document.querySelector('[data-form=login]')", "sign-out")
                 browser.login(worker)
                 browser.js("document.querySelector('[data-view=setup]').click()")
-                browser.wait_js("!!document.querySelector('.autonomy-panel') && !!document.querySelector('.hook-panel')", "worker setup")
+                browser.wait_js("!!document.querySelector('.autonomy-panel') && !!document.querySelector('.hook-panel') && !!document.querySelector('.t3-panel')", "worker setup")
                 self.assertTrue(browser.js("!document.querySelector('.member-panel') && state.me.role==='agent'"))
                 self.assert_copy(browser, "setup-wait", "boardctl.py wait-claim", self.admin, worker)
                 browser.close()
                 if proxy:
                     proxy.close()
-                print(kind+": real Chrome model-free setup COPY/REFRESH/ROLE/WIDTH PASS", flush=True)
+                print(kind+": real Chrome model-free/T3 setup COPY/REFRESH/ROLE/WIDTH PASS", flush=True)
 
 
 if __name__ == "__main__":

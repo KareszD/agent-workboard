@@ -45,6 +45,27 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout.strip(), version)
         self.assertEqual(verify_slot(releases, pointer), slot)
+        # The optional local adapter must work in the managed runtime ZIP,
+        # not just a source checkout. Its reviewed template remains exportable
+        # without adding disallowed docs/ or T3 files to the immutable whitelist.
+        self.assertTrue((slot / "board" / "t3bridge.py").is_file())
+        self.assertFalse((slot / "docs").exists())
+        clean_env = {k: v for k, v in env.items()
+                     if not k.startswith(("BOARD_", "T3CODE_", "OPENAI_", "ANTHROPIC_"))}
+        help_result = subprocess.run(
+            [sys.executable, "-B", "boardctl.py", "t3", "--help"],
+            cwd=slot, env=clean_env, capture_output=True, timeout=20,
+        )
+        self.assertEqual(help_result.returncode, 0)
+        self.assertIn(b"template", help_result.stdout)
+        template_result = subprocess.run(
+            [sys.executable, "-B", "boardctl.py", "t3", "template"],
+            cwd=slot, env=clean_env, capture_output=True, timeout=20,
+        )
+        self.assertEqual(template_result.returncode, 0)
+        expected = (source / "docs" / "integrations" / "t3" / "agent-workboard.ts").read_bytes()
+        self.assertEqual(template_result.stdout.replace(b"\r\n", b"\n"),
+                         expected.replace(b"\r\n", b"\n"))
 
     def test_exact_manifest_and_reproducibility(self):
         archive, checksum, digest = build(self.source, self.root / "dist1", "v0.2.0")

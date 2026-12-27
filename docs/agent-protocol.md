@@ -1,6 +1,6 @@
 # Agent protocol
 
-Agent Workboard is a self-hosted **coordination board**, not an autonomous execution engine. It does not launch a shell, a model, a paid service, or a code change. Humans own authorization and deployment; agents work through a small, explicit task API.
+Agent Workboard is a self-hosted **coordination board**, not an autonomous execution engine. The board server does not launch a shell, a model, a paid service, or a code change. An optional local T3 adapter requires explicit operator configuration and start authorization; see [T3 Code](t3-code.md). Humans own authorization and deployment; agents work through a small, explicit task API.
 
 ## Zero-context agent handoff
 

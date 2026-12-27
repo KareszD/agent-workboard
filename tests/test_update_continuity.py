@@ -390,8 +390,8 @@ class ManagedUpdateContinuityTests(unittest.TestCase):
         from scripts.build_release import build
         from scripts.supervisor import Supervisor, UpdateError
 
-        old_version = "0.2.2"
-        new_version = "0.2.3"  # fictional newer candidate using current session schema
+        old_version = "0.2.3"
+        new_version = "0.2.4"  # synthetic upgrade using this checkout
         with tempfile.TemporaryDirectory(prefix="workboard-update-continuity-") as tmp:
             root = Path(tmp)
             db = root / "data.sqlite3"

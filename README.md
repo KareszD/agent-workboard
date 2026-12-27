@@ -34,9 +34,10 @@ interface.
 - **Your server, your data:** project-scoped agent tokens and a local SQLite
   database. Use Docker Compose or plain Python, without an AI-provider account.
 
-This is not an integrated agent runner, code sandbox or remote shell. The board
+The board server is not an agent runner, code sandbox or remote shell. It
 does not execute worker tasks, invoke models, inspect worker repositories or
-confer permissions on a worker's host. An optional managed supervisor can install
+confer permissions on a worker's host. An optional local T3 Code adapter can
+dispatch a claim to an operator-approved workflow on the worker host. An optional managed supervisor can install
 only an explicitly approved official Workboard release.
 File-touch locks coordinate declared paths among cooperating clients; they are
 not filesystem enforcement.
@@ -48,13 +49,13 @@ not filesystem enforcement.
 Install Docker with a current Compose v2 release. Clone the repository and run:
 
 ```sh
-git clone --branch v0.2.3 https://github.com/KareszD/agent-workboard.git
+git clone --branch v0.2.4 https://github.com/KareszD/agent-workboard.git
 cd agent-workboard
 docker compose up -d --build --wait
 docker compose exec -T board python -m board init --name owner
 ```
 
-Use the published tag you intend to run (this guide corresponds to v0.2.3).
+Use the published tag you intend to run (this guide corresponds to v0.2.4).
 If your Compose lacks the `--wait` flag, upgrade Compose or check the health
 endpoint manually after starting.
 
@@ -329,8 +330,30 @@ Pause checkpoints and releases the current valid claim; review submits it for
 human review (or select `--review-kind playtest`). Neither marks a task Done.
 See [the agent protocol](docs/agent-protocol.md#model-free-coordination)
 for compact context, read-only waits, stable request IDs and failure handling.
-No new model-provider account or paid API is needed, and no autonomous
-execution is authorized merely by connecting an agent.
+No new model-provider account or paid API is needed for ordinary coordination,
+and no autonomous execution is authorized merely by connecting an agent.
+
+### Optional T3 Code integration
+
+Already running agents using T3 Code? The local Workboard CLI can route one
+eligible claim to a **trusted T3 workflow on the worker's machine**, with a
+read-only preview first. The adapter holds the board lease, uses stable
+dispatch identities for recovery and can submit actual structured evidence
+to the existing human review gate.
+
+- No T3 provider integration or model invocation happens on the board server.
+- Your operator explicitly configures the T3 executable, data directory,
+  approved workflow/project, worktree and provider/model.
+- Start only after the read-only local check and plan. Stop uncertain runs
+  safely; do not assume cancelling a CLI call stopped the T3 agent.
+- T3 setup and provider authorization are prerequisites. Provider quota or
+  charges follow the user's own T3/provider account.
+
+See [connect T3 Code](https://github.com/KareszD/agent-workboard/blob/v0.2.4/docs/t3-code.md) for the [reviewable workflow template](https://github.com/KareszD/agent-workboard/blob/v0.2.4/docs/integrations/t3/agent-workboard.ts),
+command examples, dry-run, recovery and limits. The template is also available
+offline via `python boardctl.py t3 template`; printing it does not install it.
+Nothing is installed or
+started merely by opening Members & setup in the browser.
 
 See [AGENTS.md](AGENTS.md) for a concise handoff file that you can point an agent
 at. If the agent is setting up its **own** local instance on an authorized

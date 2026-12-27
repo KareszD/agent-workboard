@@ -316,6 +316,35 @@ def add_task_fields(subparser: argparse.ArgumentParser, *, create: bool) -> None
     hold.add_argument("--unhold", dest="owner_hold", action="store_false", default=None, help="Clear owner hold.")
 
 
+def add_t3_parser(sub) -> None:
+    p = sub.add_parser("t3", help="Opt-in local T3 Code workflow bridge; no automatic installation.")
+    actions = p.add_subparsers(dest="t3_action", required=True)
+    actions.add_parser("template", help="Print optional reviewable T3 workflow source offline.")
+    descriptions = {
+        "doctor": "Read-only local T3 CLI/server and scoped board diagnostics.",
+        "plan": "Read-only filtered candidate; no claim or workflow launch.",
+        "run": "Explicitly claim and dispatch one approved local workflow.",
+        "resume": "Reconcile a previous run with exactly the same durable keys.",
+        "status": "Inspect saved identifiers and known T3 status, no writes.",
+        "stop": "Cancel a known run, then block its task only if safely confirmed.",
+    }
+    for name, description in descriptions.items():
+        a = actions.add_parser(name, help=description)
+        a.add_argument("--t3", help="Absolute native T3 executable or packaged desktop .exe (not .cmd).")
+        a.add_argument("--base-dir", required=True, help="Explicit T3 server profile directory.")
+        a.add_argument("--workflow", required=True, help="Exact locally approved workflow name.")
+        add_agent_filters(a)
+        add_claim_options(a)
+        if name in {"run", "resume", "status", "stop"}:
+            a.add_argument("--state", required=True, help="Absolute per-run state file outside any checkout.")
+        if name in {"run", "resume"}:
+            a.add_argument("--authorize-start", action="store_true",
+                           help="Authorize this one configured workflow; never auto-approve a board task.")
+            a.add_argument("--wait-seconds", type=int, default=120)
+            a.add_argument("--max-seconds", type=int, default=1800)
+            a.add_argument("--poll-seconds", type=int, default=5)
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, prog="boardctl.py")
     p.add_argument("--url", default=os.environ.get("BOARD_URL", DEFAULT_URL))
@@ -365,6 +394,7 @@ def parser() -> argparse.ArgumentParser:
     review.add_argument("--evidence", action="append", required=True)
     review.add_argument("--commit-sha")
     review.add_argument("--review-kind", choices=("review", "playtest"), default="review")
+    add_t3_parser(sub)
     sub.add_parser("health", help="Public health check, no token sent.")
     sub.add_parser("doctor", help="Check authenticated identity and project access.")
     sub.add_parser("me", help="Show token role and scoped project.")
@@ -575,6 +605,15 @@ def execute(args: argparse.Namespace) -> tuple[Any, str | None]:
     def req(method: str, path: str, body=None, params=None, *, auth=True):
         return c.request(method, path, body, params, auth=auth, request_id=args.request_id)
 
+    if args.cmd == "t3":
+        try:
+            from board.t3bridge import execute as t3_execute, BridgeError
+        except ModuleNotFoundError:
+            raise BoardError("T3 bridge requires the full Workboard release, not standalone boardctl.py.", exit_code=2) from None
+        try:
+            return t3_execute(args, c), None
+        except BridgeError as exc:
+            raise BoardError(str(exc), exit_code=exc.exit_code) from None
     if args.cmd in {"context", "wait", "wait-claim", "claim-compact", "lease-watch", "hook"}:
         return automation(args, c)
     if args.cmd == "health":
@@ -671,6 +710,14 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     if args.cmd == "help":
         p.print_help()
+        return 0
+    if args.cmd == "t3" and args.t3_action == "template":
+        try:
+            from board.t3bridge import T3_TEMPLATE
+        except ModuleNotFoundError:
+            emit({"error": "T3 template requires the full Workboard release."}, stream=sys.stderr)
+            return 2
+        print(T3_TEMPLATE, end="")
         return 0
     if args.cmd == "skill":
         print(AGENT_SKILL, end="")

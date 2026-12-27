@@ -49,13 +49,13 @@ not filesystem enforcement.
 Install Docker with a current Compose v2 release. Clone the repository and run:
 
 ```sh
-git clone --branch v0.2.4 https://github.com/KareszD/agent-workboard.git
+git clone --branch v0.2.5 https://github.com/KareszD/agent-workboard.git
 cd agent-workboard
 docker compose up -d --build --wait
 docker compose exec -T board python -m board init --name owner
 ```
 
-Use the published tag you intend to run (this guide corresponds to v0.2.4).
+Use the published tag you intend to run (this guide corresponds to v0.2.5).
 If your Compose lacks the `--wait` flag, upgrade Compose or check the health
 endpoint manually after starting.
 
@@ -276,8 +276,8 @@ skills, the source checkout also includes
 
 The wait-and-claim command waits in the local Python process, checks eligibility
 and atomically claims one task with a compact brief when available. It makes no
-model calls, and returns at its deadline or when it must stop. Your own trusted
-runner can start a model **only when a task was actually claimed**. Do not start
+model calls, and returns at its deadline or when it must stop. For registered workers, add the same global `--runner-state FILE` before
+claim and lease operations. Your own trusted runner can start a model **only when a task was actually claimed**. Do not start
 a second worker while its first claim is still active. On an empty queue, the
 runner can wait again with bounded backoff or stop. On maintenance, expired
 lease, authentication failure or uncertain mutation, stop and reconcile first.
@@ -333,6 +333,28 @@ for compact context, read-only waits, stable request IDs and failure handling.
 No new model-provider account or paid API is needed for ordinary coordination,
 and no autonomous execution is authorized merely by connecting an agent.
 
+### Optional registered runners and project routing
+
+Settings now shows project routing and scoped worker connections. The default
+remains Manual/direct, with no automatic worker activation on upgrade. Owners
+and administrators can allow a mix of direct and approved registered workers,
+restrict tasks to eligible registered workers, or pin a task/project to one
+approved machine. A pinned offline/disabled/unready machine never silently
+falls back to another one. Existing leases, review and owner holds remain
+authoritative.
+
+Each PC uses a dedicated project Agent token and a private local runner state.
+Registration starts pending owner approval; the worker must separately opt in
+and send recent readiness heartbeats. Ordinary direct CLI use remains
+available when the project policy permits it. T3 is optional; a non-T3 member
+can register an ordinary CLI runner too. Registered credentials must carry
+their registered runner identity on claims and lease operations.
+
+Read [Runner routing and connections](https://github.com/KareszD/agent-workboard/blob/v0.2.5/docs/runner-routing.md)
+for exact registration, heartbeat, approval and routing instructions. Settings
+reports heartbeat recency and readiness as reported by each machine; it does
+not attest the provider account or control remote execution.
+
 ### Optional T3 Code integration
 
 Already running agents using T3 Code? The local Workboard CLI can route one
@@ -344,12 +366,13 @@ to the existing human review gate.
 - No T3 provider integration or model invocation happens on the board server.
 - Your operator explicitly configures the T3 executable, data directory,
   approved workflow/project, worktree and provider/model.
-- Start only after the read-only local check and plan. Stop uncertain runs
+- Register and enable the T3 worker with a scoped token and owner approval
+  before a new run. Start only after the read-only local check and plan. Stop uncertain runs
   safely; do not assume cancelling a CLI call stopped the T3 agent.
 - T3 setup and provider authorization are prerequisites. Provider quota or
   charges follow the user's own T3/provider account.
 
-See [connect T3 Code](https://github.com/KareszD/agent-workboard/blob/v0.2.4/docs/t3-code.md) for the [reviewable workflow template](https://github.com/KareszD/agent-workboard/blob/v0.2.4/docs/integrations/t3/agent-workboard.ts),
+See [connect T3 Code](https://github.com/KareszD/agent-workboard/blob/v0.2.5/docs/t3-code.md) for the [reviewable workflow template](https://github.com/KareszD/agent-workboard/blob/v0.2.5/docs/integrations/t3/agent-workboard.ts),
 command examples, dry-run, recovery and limits. The template is also available
 offline via `python boardctl.py t3 template`; printing it does not install it.
 Nothing is installed or

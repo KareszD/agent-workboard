@@ -520,6 +520,7 @@ class Handler(BaseHTTPRequestHandler):
                     elif principal["id"] != registered:
                         raise AuthError(409, "agent identity changed while waiting")
                     fresh, new_marker = board.agent_snapshot(parts[1], query, principal, waiting=True, previous=marker)
+                    marker_changed = marker is not None and new_marker != marker
                     if fresh is not None:
                         snapshot, marker = fresh, new_marker
                     if since is None:
@@ -529,7 +530,7 @@ class Handler(BaseHTTPRequestHandler):
                     result = self._agent_drain(snapshot, gate.claims_paused())
                     state = result["state"]
                     outcome = (state if state in {"ready", "active", "draining"} else
-                               "changed" if snapshot["cursor"] != since else
+                               "changed" if snapshot["cursor"] != since or marker_changed else
                                "timeout" if time.monotonic() >= deadline else None)
                     if outcome:
                         result["outcome"] = outcome
@@ -583,6 +584,16 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and len(parts) == 4 and parts[0] == "projects" and parts[2:] == ["agent", "context"]:
             result, _ = self.server.board.agent_snapshot(parts[1], query, principal)
             return self.respond(200, self._agent_drain(result, gate.claims_paused()))
+        if method == "GET" and parts[:1] == ["projects"] and (
+            (len(parts) == 3 and parts[2] == "routing") or (len(parts) == 4 and parts[2] == "runners")
+        ):
+            return self.respond(200, self.server.board.runner_snapshot(parts[1], parts[2:], query, principal))
+        runner_report = method == "POST" and parts[:1] == ["projects"] and (
+            (len(parts) == 4 and parts[2:] == ["runners", "register"]) or
+            (len(parts) == 5 and parts[2] == "runners" and parts[4] == "heartbeat")
+        )
+        if runner_report and browser_session is not None:
+            raise AuthError(403, "Local runner registration and heartbeat require a scoped agent bearer")
         # Avoid allocating durable replay slots for unauthorised scopes.
         if parts[:1] == ["projects"] and len(parts) >= 2:
             if principal["role"] != "admin" and principal["project"] != parts[1]:
@@ -594,26 +605,35 @@ class Handler(BaseHTTPRequestHandler):
         keys = self.headers.get_all("Idempotency-Key", [])
         if len(keys) > 1:
             raise AuthError(400, "ambiguous Idempotency-Key")
-        key = keys[0] if keys and method in {"POST", "PATCH", "DELETE"} and parts[:1] == ["projects"] else None
+        # Register is idempotent by unique scoped credential; heartbeat
+        # coalesces one row. Never fill durable mutation fences with presence.
+        key = keys[0] if keys and not runner_report and method in {"POST", "PATCH", "DELETE"} and parts[:1] == ["projects"] else None
         agent_action = method == "POST" and len(parts) == 4 and parts[0] == "projects" and parts[2:] in (
             ["agent", "claim"], ["agent", "renew"],
         )
         if agent_action and key is None:
             raise AuthError(400, "Idempotency-Key required for agent mutations")
+        claim_action = method == "POST" and parts[:1] == ["projects"] and (
+            (len(parts) == 4 and parts[2:] in (["agent", "claim"], ["tasks", "claim-next"])) or
+            (len(parts) == 5 and parts[2] == "tasks" and parts[4] == "claim")
+        )
         if key is not None:
             fingerprint = hashlib.sha256(json.dumps([method, parts, query, body], ensure_ascii=False,
                                                       sort_keys=True, separators=(",", ":"),
                                                       allow_nan=False).encode("utf-8")).hexdigest()
             cached = self.server.auth.reserve_request(principal["id"], key, fingerprint)
             if cached:
-                if agent_action and cached[0] == 200:
-                    # Do not let a historical agent claim/renew result imply a
-                    # currently valid fence. Replay cannot renew/recreate it.
+                if (agent_action or claim_action) and cached[0] == 200:
+                    # Historical claims cannot bypass a current receipt fence.
+                    # Existing exact active work is not a new dispatch: policy
+                    # changes/disable must not erase or strand that receipt.
                     data = cached[1]
-                    if parts[3] == "claim" and data.get("task"):
-                        self.server.board.validate_active_receipt(parts[1], data["task"]["id"], data["lease_id"], principal)
-                    elif parts[3] == "renew":
-                        self.server.board.validate_active_receipt(parts[1], body["id"], body["lease_id"], principal)
+                    if claim_action and data.get("task"):
+                        self.server.board.validate_active_receipt(parts[1], data["task"]["id"], data["lease_id"],
+                                                                  principal, body.get("runner_id"))
+                    elif agent_action and parts[3] == "renew":
+                        self.server.board.validate_active_receipt(parts[1], body["id"], body["lease_id"],
+                                                                  principal, body.get("runner_id"))
                 return self.respond(*cached)
         try:
             status, data = self.authorized(method, parts, query, body, principal)

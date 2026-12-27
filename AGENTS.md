@@ -24,11 +24,21 @@ not require a particular AI vendor or paid model service.
    action or execution of downloaded content, stop and seek approval from the
    actual owner. Never commit tokens, live databases or raw private task logs.
 
+## Registered runner identity and routing
+
+Respect the current project/task routing policy. Direct/manual claims remain
+available only when that policy permits them and the credential is not
+registered as a runner. If operating a registered CLI worker, use the same
+private global `--runner-state FILE` before every claim, renewal, checkpoint,
+release and submission. Do not bypass a pending, disabled, stale or pinned
+connection using another credential. Owner approval and local opt-in are
+separate. See [runner routing](https://github.com/KareszD/agent-workboard/blob/v0.2.5/docs/runner-routing.md).
+
 ## Optional T3 Code runner
 
 Do not start a provider or dispatch a T3 workflow merely because a card
 suggests it. The operator must explicitly configure a trusted local workflow
-and authorize model use. See [T3 Code integration](https://github.com/KareszD/agent-workboard/blob/v0.2.4/docs/t3-code.md).
+and authorize model use. See [T3 Code integration](https://github.com/KareszD/agent-workboard/blob/v0.2.5/docs/t3-code.md).
 Board API tokens and lease receipts must never be embedded in T3 workflow
 input or prompts; the host adapter owns the claim and review handoff.
 

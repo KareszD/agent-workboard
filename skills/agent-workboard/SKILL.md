@@ -5,7 +5,10 @@ description: Pick up scoped board work atomically; use compact context, a bounde
 # Agent Workboard
 
 The operator provides BOARD_URL, BOARD_PROJECT and a scoped BOARD_TOKEN in the
-worker environment. Never print or commit credentials. Run:
+worker environment. Never print or commit credentials. If the owner opted
+into registered routing, use the same approved local runner state with global
+--runner-state FILE on claims and lease actions. Registration/heartbeats never
+launch a model; ordinary unregistered manual tokens remain supported. Run:
 1. `python boardctl.py doctor` once for a new worker; thereafter `context` for
    small context, or `wait-claim --wait-seconds 120` to wait and claim in one call.
    This waits without model calls. If idle or draining, stop this invocation.

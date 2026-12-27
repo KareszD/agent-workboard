@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.5
+
+- Project-scoped runner registration and routing settings for approved execution
+  hosts. Routing remains opt-in, with no automatic worker/provider activation
+  or credential issuance on upgrade; existing manually managed workers still work.
+- Optional runner-aware agent coordination and the existing lease, dependency,
+  file-lock, maintenance and human-review boundaries.
+- Additive database migration with existing task history, credentials and
+  remembered browser sessions preserved by the managed updater.
+
 ## 0.2.4
 
 - Optional local T3 Code adapter for an explicitly authorized worker:

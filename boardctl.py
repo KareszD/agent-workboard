@@ -35,7 +35,10 @@ description: Pick up scoped board work atomically; use compact context, a bounde
 # Agent Workboard
 
 The operator provides BOARD_URL, BOARD_PROJECT and a scoped BOARD_TOKEN in the
-worker environment. Never print or commit credentials. Run:
+worker environment. Never print or commit credentials. If the owner opted
+into registered routing, use the same approved local runner state with global
+--runner-state FILE on claims and lease actions. Registration/heartbeats never
+launch a model; ordinary unregistered manual tokens remain supported. Run:
 1. `python boardctl.py doctor` once for a new worker; thereafter `context` for
    small context, or `wait-claim --wait-seconds 120` to wait and claim in one call.
    This waits without model calls. If idle or draining, stop this invocation.
@@ -174,7 +177,7 @@ class Client:
 
     def request(self, method: str, path: str, body: dict | None = None,
                 params: dict | None = None, *, auth: bool = True,
-                request_id: str | None = None) -> tuple[Any, str | None]:
+                request_id: str | None = None, idempotent: bool = True) -> tuple[Any, str | None]:
         if not path.startswith("/") or path.startswith("//") or "?" in path or "#" in path:
             raise BoardError("Invalid internal API path.", exit_code=2)
         if auth and not self.token:
@@ -187,7 +190,7 @@ class Client:
         headers = {"Accept": "application/json", "User-Agent": "agent-workboard-cli/1"}
         if auth:
             headers["Authorization"] = "Bearer " + self.token
-        if method in MUTATIONS:
+        if method in MUTATIONS and idempotent:
             request_id = request_id or str(uuid.uuid4())
             if not REQUEST_ID_RE.fullmatch(request_id):
                 raise BoardError("Invalid request ID.", exit_code=2)
@@ -345,12 +348,33 @@ def add_t3_parser(sub) -> None:
             a.add_argument("--poll-seconds", type=int, default=5)
 
 
+def add_runner_parser(sub) -> None:
+    p = sub.add_parser("runner", help="Opt-in local runner identity/readiness; never launches a model.")
+    actions = p.add_subparsers(dest="runner_action", required=True)
+    for name in ("register", "enable", "disable", "heartbeat", "watch", "status"):
+        a = actions.add_parser(name)
+        a.add_argument("--state", required=True, help="Absolute local private runner state outside Git.")
+        if name == "register":
+            a.add_argument("--kind", required=True, choices=("cli", "t3"))
+            a.add_argument("--label", required=True)
+            a.add_argument("--participate", action="store_true", help="Explicit local opt-in; owner must still approve.")
+        if name in {"register", "enable", "heartbeat", "watch"}:
+            a.add_argument("--t3", help="Trusted absolute native T3 executable.")
+            a.add_argument("--base-dir", help="Explicit local T3 profile directory.")
+            a.add_argument("--workflow", help="Locally approved workflow name.")
+            a.add_argument("--configured", action="store_true", help="Operator confirms reviewed workflow is configured.")
+        if name == "watch":
+            a.add_argument("--interval", type=int, default=20)
+            a.add_argument("--max-seconds", type=int, default=1800)
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, prog="boardctl.py")
     p.add_argument("--url", default=os.environ.get("BOARD_URL", DEFAULT_URL))
     p.add_argument("--project", default=os.environ.get("BOARD_PROJECT"))
     p.add_argument("--pretty", action="store_true", help="Indented JSON; default is compact JSON.")
     p.add_argument("--request-id", help="Stable Idempotency-Key for retrying the same mutation.")
+    p.add_argument("--runner-state", help="Local approved runner identity for routed agent work; optional for ordinary manual tokens.")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("help", help="Print command reference (offline).")
     sub.add_parser("guide", help="Print compact zero-context agent workflow (offline).")
@@ -395,6 +419,7 @@ def parser() -> argparse.ArgumentParser:
     review.add_argument("--commit-sha")
     review.add_argument("--review-kind", choices=("review", "playtest"), default="review")
     add_t3_parser(sub)
+    add_runner_parser(sub)
     sub.add_parser("health", help="Public health check, no token sent.")
     sub.add_parser("doctor", help="Check authenticated identity and project access.")
     sub.add_parser("me", help="Show token role and scoped project.")
@@ -460,14 +485,41 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
+def registered_runner(args: argparse.Namespace, c: Client, *, ready=False, kind=None):
+    if not getattr(args, "runner_state", None):
+        return None
+    try:
+        from board.runnerclient import LocalRunner, RunnerError
+    except ModuleNotFoundError:
+        raise BoardError("Registered runner support requires the full Workboard release.", exit_code=2) from None
+    try:
+        runner = LocalRunner(c, args.runner_state)
+        if ready:
+            runner.gate(kind=kind, args=args)
+        else:
+            runner.load()
+        # Validate completed local registration before returning.
+        _ = runner.id
+        return runner
+    except RunnerError as exc:
+        raise BoardError(str(exc), exit_code=exc.exit_code) from None
+
+
+def runner_fields(args, c, *, ready=False, kind=None):
+    runner = registered_runner(args, c, ready=ready, kind=kind)
+    return {"runner_id": runner.id} if runner else {}
+
+
 def automation(args: argparse.Namespace, c: Client) -> tuple[Any, str | None]:
     """Local deterministic coordination. No task text is interpreted as code."""
     base = c.project_path("/agent")
     if args.cmd in {"context", "wait", "wait-claim", "claim-compact"}:
-        filters = agent_filters(args)
+        filters = {**agent_filters(args), **runner_fields(args, c)}
+        if args.cmd in {"wait-claim", "claim-compact"}:
+            runner_fields(args, c, ready=True, kind="cli")
 
         def claim():
-            body = {**filters, "lease_seconds": args.lease_seconds}
+            body = {**filters, **runner_fields(args, c, ready=True, kind="cli"), "lease_seconds": args.lease_seconds}
             if args.branch is not None:
                 body["branch"] = args.branch
             return c.request("POST", base + "/claim", body, request_id=args.request_id)
@@ -518,7 +570,7 @@ def automation(args: argparse.Namespace, c: Client) -> tuple[Any, str | None]:
 
     def renew(request_id: str | None = None):
         return c.request("POST", base + "/renew", {"id": args.id, "lease_id": lease,
-                         "lease_seconds": args.lease_seconds}, request_id=request_id)
+                         "lease_seconds": args.lease_seconds, **runner_fields(args, c)}, request_id=request_id)
 
     if args.cmd == "lease-watch":
         # Separate, explicitly invoked helper, not a daemon or process launcher.
@@ -558,7 +610,7 @@ def automation(args: argparse.Namespace, c: Client) -> tuple[Any, str | None]:
         if not note:
             raise BoardError("Checkpoint requires an actual progress note.", exit_code=2)
         result, rid = c.request("POST", path + "/checkpoint", strip_none({"lease_id": lease, "note": note,
-                               "branch": args.branch, "commit_sha": args.commit_sha}), request_id=args.request_id)
+                               "branch": args.branch, "commit_sha": args.commit_sha, **runner_fields(args, c)}), request_id=args.request_id)
         task_obj = result.get("task", {}) if isinstance(result, dict) else {}
         if not isinstance(task_obj, dict) or task_obj.get("id") != args.id or task_obj.get("status") != "in_progress":
             raise BoardError("Invalid checkpoint receipt; reconcile before retrying.", request_id=rid)
@@ -574,12 +626,12 @@ def automation(args: argparse.Namespace, c: Client) -> tuple[Any, str | None]:
         if not note:
             raise BoardError("Pause requires an actual checkpoint note.", exit_code=2)
         checkpoint, checkpoint_id = c.request("POST", path + "/checkpoint", strip_none({"lease_id": lease, "note": note,
-                  "branch": args.branch, "commit_sha": args.commit_sha}), request_id=rid + ":checkpoint")
+                  "branch": args.branch, "commit_sha": args.commit_sha, **runner_fields(args, c)}), request_id=rid + ":checkpoint")
         checkpoint_task = checkpoint.get("task", {}) if isinstance(checkpoint, dict) else {}
         if not isinstance(checkpoint_task, dict) or checkpoint_task.get("id") != args.id or checkpoint_task.get("status") != "in_progress":
             raise BoardError("Invalid checkpoint receipt; do not release.", request_id=checkpoint_id)
         result, release_id = c.request("POST", path + "/release", {"lease_id": lease, "note": note,
-                           "status": args.status}, request_id=rid + ":release")
+                           "status": args.status, **runner_fields(args, c)}, request_id=rid + ":release")
         task_obj = result.get("task", {}) if isinstance(result, dict) else {}
         if not isinstance(task_obj, dict) or task_obj.get("id") != args.id or task_obj.get("status") != args.status:
             raise BoardError("Invalid release receipt; reconcile before retrying.", request_id=release_id)
@@ -590,7 +642,7 @@ def automation(args: argparse.Namespace, c: Client) -> tuple[Any, str | None]:
             raise BoardError("Review requires genuine nonempty summary and evidence.", exit_code=2)
         result, rid = c.request("POST", path + "/submit", strip_none({"lease_id": lease,
                                 "summary": args.summary, "evidence": args.evidence,
-                                "commit_sha": args.commit_sha, "review_kind": args.review_kind}),
+                                "commit_sha": args.commit_sha, "review_kind": args.review_kind, **runner_fields(args, c)}),
                                 request_id=args.request_id)
         task_obj = result.get("task", {}) if isinstance(result, dict) else {}
         if not isinstance(task_obj, dict) or task_obj.get("id") != args.id or task_obj.get("status") != args.review_kind:
@@ -605,6 +657,17 @@ def execute(args: argparse.Namespace) -> tuple[Any, str | None]:
     def req(method: str, path: str, body=None, params=None, *, auth=True):
         return c.request(method, path, body, params, auth=auth, request_id=args.request_id)
 
+    if args.cmd == "runner":
+        if args.runner_state:
+            raise BoardError("Runner setup uses its own --state, not global --runner-state.", exit_code=2)
+        try:
+            from board.runnerclient import execute as runner_execute, RunnerError
+        except ModuleNotFoundError:
+            raise BoardError("Runner setup requires the full Workboard release.", exit_code=2) from None
+        try:
+            return runner_execute(args, c), None
+        except RunnerError as exc:
+            raise BoardError(str(exc), exit_code=exc.exit_code) from None
     if args.cmd == "t3":
         try:
             from board.t3bridge import execute as t3_execute, BridgeError
@@ -676,13 +739,13 @@ def execute(args: argparse.Namespace) -> tuple[Any, str | None]:
     if args.cmd == "claim-next":
         return req("POST", base + "/claim-next",
                    strip_none({"kind": args.kind, "model_hint": args.model_hint, "priority": args.priority,
-                               "feature": args.feature, "lease_seconds": args.lease_seconds, "branch": args.branch}))
+                               "feature": args.feature, "lease_seconds": args.lease_seconds, "branch": args.branch, **runner_fields(args, c, ready=True, kind="cli")}))
     path = base + "/" + identifier(args.id, "task ID")
     if args.cmd == "show":
         return req("GET", path)
     if args.cmd == "claim":
         return req("POST", path + "/claim",
-                   strip_none({"lease_seconds": args.lease_seconds, "branch": args.branch}))
+                   strip_none({"lease_seconds": args.lease_seconds, "branch": args.branch, **runner_fields(args, c, ready=True, kind="cli")}))
     if args.cmd == "note":
         return req("POST", path + "/comments", {"body": args.body})
     if args.cmd in {"approve", "rework", "revoke"}:
@@ -690,7 +753,7 @@ def execute(args: argparse.Namespace) -> tuple[Any, str | None]:
     lease = args.lease or os.environ.get("BOARD_LEASE", "")
     if not lease:
         raise BoardError("Set BOARD_LEASE or supply the active claim's --lease.", exit_code=2)
-    body = {"lease_id": lease}
+    body = {"lease_id": lease, **runner_fields(args, c)}
     if args.cmd == "heartbeat":
         body["lease_seconds"] = args.lease_seconds
     elif args.cmd == "release":

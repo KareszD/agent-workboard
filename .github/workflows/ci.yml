@@ -26,6 +26,7 @@ jobs:
       - run: python -m board --help
       - run: python boardctl.py --help
       - run: python boardctl.py t3 --help
+      - run: python boardctl.py runner --help
       - name: Validate optional T3 workflow template (no provider)
         if: matrix.python == '3.13'
         run: node tests/t3_template_smoke.mjs

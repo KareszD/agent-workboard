@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import boardctl
 from board.http import WorkboardServer
-from board import t3bridge
+from board import t3bridge, runnerclient
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_ID = "0123456789abcdef0123456789abcdef"
@@ -99,6 +99,14 @@ class BridgeTests(unittest.TestCase):
         self.patch.start()
         self.addCleanup(self.patch.stop)
         FakeT3.reset()
+        self.runner_state = self.root / "runner.json"
+        reg_args = boardctl.parser().parse_args(["runner", "register", "--state", str(self.runner_state),
+            "--kind", "t3", "--label", "Fixture T3", "--participate", "--configured",
+            "--t3", sys.executable, "--base-dir", str(self.root), "--workflow", "agent-workboard-smoke"])
+        self.runner_id = runnerclient.execute(reg_args, self.c)["runner"]["id"]
+        self.a.request("PATCH", "/projects/demo/runners/" + self.runner_id, {"enabled": True})
+        self.a.request("PATCH", "/projects/demo/routing", {"mode": "mixed", "runner_id": None})
+        FakeT3.reset()
 
     def add(self, text="Literal & % ! ; | $(nothing) fixture text"):
         return self.a.request("POST", "/projects/demo/tasks", {"title": "Synthetic task",
@@ -108,7 +116,7 @@ class BridgeTests(unittest.TestCase):
         return self.a.request("GET", "/projects/demo/tasks/" + task)[0]["task"]
 
     def bridge(self, action, *extra, client=None, authorize=True):
-        args = ["t3", action, "--t3", sys.executable, "--base-dir", str(self.root),
+        args = ["--runner-state", str(self.runner_state), "t3", action, "--t3", sys.executable, "--base-dir", str(self.root),
                 "--workflow", "agent-workboard-smoke"]
         if action in {"run", "resume", "status", "stop"}:
             args += ["--state", str(self.state)]
@@ -170,7 +178,7 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaises(t3bridge.BridgeError):
             self.bridge("run")
         self.a.request("POST", "/projects/demo/tasks/" + task + "/revoke", {"note": "Fixture owner revoked"})
-        with self.assertRaises(boardctl.BoardError):
+        with self.assertRaises((boardctl.BoardError, t3bridge.BridgeError)):
             self.bridge("resume")
         with self.assertRaises(t3bridge.BridgeError):
             self.bridge("stop")
@@ -211,6 +219,22 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.show(task)["status"], "in_progress")
         self.assertEqual(json.loads(self.state.read_text())["run_id"], RUN_ID)
         self.assertEqual(len(FakeT3.starts), 1)
+
+    def test_owner_pauses_admission_during_t3_run(self):
+        task = self.add()
+        FakeT3.behavior = "running"
+        start = FakeT3.start
+        admin = self.a
+        runner_id = self.runner_id
+        def disable_after_start(fake, key, payload):
+            result = start(fake, key, payload)
+            admin.request("PATCH", "/projects/demo/runners/" + runner_id, {"enabled": False})
+            FakeT3.runs[key] = "completed"
+            return result
+        with patch.object(FakeT3, "start", disable_after_start):
+            self.assertEqual(self.bridge("run")["stage"], "review")
+        self.assertNotIn("cancel", FakeT3.calls)
+        self.assertEqual(self.show(task)["status"], "review")
 
     def test_bad_result_never_review(self):
         task = self.add()

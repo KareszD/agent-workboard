@@ -208,10 +208,12 @@ def read_state(path: Path) -> dict:
             raise ValueError
         s = json.loads(path.read_text(encoding="utf-8"))
         allowed = {"schema", "stage", "nonce", "config", "principal_id", "task_id",
-                   "run_id", "payload_digest", "result_digest", "terminal_status"}
+                   "run_id", "payload_digest", "result_digest", "terminal_status", "runner_id"}
         if (not isinstance(s, dict) or set(s) - allowed or s.get("schema") != 1
                 or s.get("stage") not in STAGES or not NONCE.fullmatch(s.get("nonce", ""))
                 or not DIGEST.fullmatch(s.get("config", "")) or "principal_id" not in s):
+            raise ValueError
+        if "runner_id" in s and not re.fullmatch(r"runner_[0-9a-f]{32}", s["runner_id"]):
             raise ValueError
         for key in ("principal_id", "task_id", "run_id"):
             if key in s:
@@ -321,8 +323,20 @@ class Runner:
         self.c = client
         self.t3 = t3
         self.base = client.project_path("/agent")
+        self.local_runner = None
+        self.runner_id = None
+        if getattr(args, "runner_state", None):
+            from .runnerclient import LocalRunner
+            self.local_runner = LocalRunner(client, args.runner_state)
+            self.local_runner.load(verify=args.t3_action not in {"status", "stop"})
+            self.local_runner.verify_config(args, t3_dispatch=True)
+            self.runner_id = self.local_runner.id
+        if args.t3_action == "run" and not self.runner_id:
+            raise BridgeError("Register, locally enable and owner-approve a T3 runner; supply global --runner-state.", exit_code=2)
         self.filters = {k: getattr(args, k) for k in ("kind", "feature", "priority", "model_hint")
                         if getattr(args, k) is not None}
+        if self.runner_id:
+            self.filters["runner_id"] = self.runner_id
         self.lease_seconds = bounded(args.lease_seconds, 120, 3600, "T3 lease seconds")
         self.claim_body = {**self.filters, "lease_seconds": self.lease_seconds}
         if args.branch is not None:
@@ -335,6 +349,8 @@ class Runner:
         self.lease = None
 
     def req(self, method, path, body=None, params=None, key=None):
+        if self.runner_id and method == "POST" and path.endswith(("/renew", "/checkpoint", "/release", "/submit")):
+            body = {**(body or {}), "runner_id": self.runner_id}
         value, _ = self.c.request(method, path, body, params, request_id=key)
         if not isinstance(value, dict):
             raise BridgeError("Unexpected board response; no new run may start.", exit_code=4)
@@ -362,7 +378,17 @@ class Runner:
         return self.c.project_path("/tasks/") + safe_id(self.s["task_id"])
 
     def get_claim(self):
+        if self.s.get("task_id"):
+            # Never replay a historical claim if the actual old lease no longer
+            # exists (e.g. idempotency retention expired while the host was away).
+            context = self.context()
+            if not any(item.get("id") == self.s["task_id"] and item.get("runner_id") == self.runner_id for item in context.get("active", []) if isinstance(item, dict)):
+                raise BridgeError("Saved task no longer has the active claim; do not make a new claim.", exit_code=4)
+        elif self.local_runner:
+            self.local_runner.gate(kind="t3", args=self.args, refresh=True)
         receipt = self.req("POST", self.base + "/claim", self.claim_body, key=self.key("claim"))
+        if self.runner_id and receipt.get("task") is not None and receipt.get("runner_id") != self.runner_id:
+            raise BridgeError("Claim receipt is not bound to this local runner.", exit_code=4)
         task = receipt.get("task")
         if task is None and receipt.get("lease_id") is None:
             if self.s.get("task_id"):
@@ -381,16 +407,42 @@ class Runner:
         return task
 
     def renew(self):
+        # Admission settings do not revoke an already issued exact lease.
+        # Hard fence loss/drain still stops the known T3 workflow.
         data = self.req("POST", self.base + "/renew", {"id": self.s["task_id"],
                         "lease_id": self.lease, "lease_seconds": self.lease_seconds},
                         key=self.key("renew-" + uuid.uuid4().hex))
         if data.get("state") != "active" or data.get("id") != self.s["task_id"]:
             raise BridgeError("Board lease is not confirmed.", exit_code=4)
+        if self.local_runner and self.s.get("run_id"):
+            # Existing run just returned a native start/show response. Report
+            # presence without launching or making expensive version/list probes.
+            # Admission pause remains off; presence failure alone is not lease loss.
+            try:
+                self.local_runner.load(verify=False)
+                if self.local_runner.id == self.runner_id:
+                    active = self.local_runner.s["participate"]
+                    old_timeout = self.c.timeout
+                    try:
+                        self.c.timeout = min(5, old_timeout)
+                        self.local_runner.heartbeat({"ready": active,
+                            "reason": "ready" if active else "local_disabled"})
+                        self.local_runner.load(verify=False)
+                        if active and not self.local_runner.s["participate"] and self.local_runner.id == self.runner_id:
+                            self.local_runner.heartbeat({"ready": False, "reason": "local_disabled"})
+                    finally:
+                        self.c.timeout = old_timeout
+            except Exception:
+                pass
 
     def wait_ready(self):
         deadline = time.monotonic() + bounded(self.args.wait_seconds, 1, 900, "Wait seconds")
         data = self.context()
+        next_presence = time.monotonic() + 25
         while True:
+            if self.local_runner and time.monotonic() >= next_presence:
+                self.local_runner.gate(kind="t3", args=self.args, refresh=True)
+                next_presence = time.monotonic() + 25
             if data.get("draining") or data.get("state") in {"active", "draining"}:
                 return False
             remaining = deadline - time.monotonic()
@@ -556,6 +608,10 @@ class Runner:
         self.renew()
         if self.s.get("run_id"):
             return self.monitor()
+        if self.local_runner:
+            # Unknown or not-yet-started workflows may create a new provider
+            # invocation: recheck admission, without interrupting known runs.
+            self.local_runner.gate(kind="t3", args=self.args)
         # Claim receipt is the same historical compact task; reconstruct
         # identical input without persisting raw task contents or lease.
         try:
@@ -594,6 +650,7 @@ class Runner:
                       "server_reachable": True, "role": me.get("role"),
                       "state": context.get("state"), "draining": context.get("draining"),
                       "dispatch_requires_explicit_authorization": True}
+            result["runner_registration_required"] = self.runner_id is None
             if action == "plan":
                 result["candidate"] = scrub(context.get("next_task"), (self.c.token,))
             return result
@@ -609,17 +666,19 @@ class Runner:
                 if self.path.exists():
                     raise BridgeError("State file already exists; use resume/status/stop, not a new claim.", exit_code=4)
                 principal = self.identity()
-                self.t3.version()
-                self.t3.list()
+                self.local_runner.gate(kind="t3", args=self.args)
                 if not self.wait_ready():
                     return {"stage": "idle", "task_id": None}
                 self.s = {"schema": 1, "nonce": uuid.uuid4().hex, "config": self.config,
-                          "principal_id": principal, "stage": "claim_pending"}
+                          "principal_id": principal, "stage": "claim_pending", "runner_id": self.runner_id}
                 self.save()
             else:
                 self.s = read_state(self.path)
-                if self.s["config"] != self.config:
-                    raise BridgeError("Saved state belongs to a different board, filter or T3 configuration.", exit_code=4)
+                if self.s["config"] != self.config or self.s.get("runner_id") != self.runner_id:
+                    raise BridgeError("Saved state belongs to a different board, filter, runner or T3 configuration.", exit_code=4)
+                if (action == "resume" and not self.runner_id and not self.s.get("run_id")
+                        and self.s["stage"] not in {"review", "playtest", "blocked", "idle"}):
+                    raise BridgeError("Legacy T3 start is not runner-bound; inspect or stop the old run, then register a runner for new work.", exit_code=4)
             if action == "status":
                 out = self.snapshot()
                 if self.s.get("run_id"):

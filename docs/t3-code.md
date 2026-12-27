@@ -53,7 +53,23 @@ Do not turn on remote access or webhooks merely for this adapter; it uses the
 explicit local T3 CLI instead. A Workboard viewer or unrelated project token
 is not sufficient for dispatch.
 
-## 2. Configure and check the local adapter
+## 2. Register the T3 machine and check the adapter
+
+New T3 dispatches require an approved registered T3 runner. Follow
+[runner routing and connections](runner-routing.md) to register your machine
+with a dedicated Agent token, have the owner approve it, enable it locally
+and send readiness heartbeats. The local registration uses the same reviewed
+native executable, profile and workflow as dispatch. The `--configured` flag
+is your attestation that you reviewed/configured that workflow, not a
+guarantee that the provider or actual workflow will succeed.
+
+Keep the private runner state and separate dispatch state files. The global
+`--runner-state` flag precedes the T3 command. A no-T3 worker can use the
+ordinary registered CLI route instead. Existing v0.2.4 dispatch state may be
+reconciled without a runner only for already-started work; that legacy
+recovery path cannot authorize a new T3 run.
+
+
 
 The arguments below are illustrative. Substitute your actual absolute CLI
 path, T3 data directory and configured workflow name (the template uses
@@ -67,7 +83,7 @@ contain no live token, account, checkout or host information.
 python boardctl.py t3 doctor --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard"
 ```
 
-Check the output before continuing. This diagnostic checks local T3
+Check the output before continuing. This diagnostic (runner-state optional) checks local T3
 reachability and board access. It does not certify the workflow definition
 or provider authorization, add a provider, configure T3 or claim board work.
 Verify the actual template and provider locally before approving dispatch.
@@ -75,7 +91,7 @@ Verify the actual template and provider locally before approving dispatch.
 ## 3. Preview a dispatch without using a model
 
 ```text
-python boardctl.py t3 plan --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard"
+python boardctl.py --runner-state "/private/path/to/runner.json" t3 plan --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard"
 ```
 
 The plan inspects board eligibility without claiming or starting a workflow.
@@ -91,13 +107,13 @@ provider configuration, supplied a private scoped credential and approved
 that provider invocation, start one dispatch:
 
 ```text
-python boardctl.py t3 run --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --state "/private/path/to/worker-state.json" --authorize-start
+python boardctl.py --runner-state "/private/path/to/runner.json" t3 run --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --state "/private/path/to/worker-state.json" --authorize-start
 ```
 
 This is the explicit start boundary, not a dry run. The state filename must
 not already exist. The adapter generates its own durable request IDs; do
 not pass the global --request-id flag for these T3 commands. Optional bounded settings
-include --wait-seconds (1-900), --lease-seconds (60-3600), --max-seconds
+include --wait-seconds (1-900), --lease-seconds (120-3600), --max-seconds
 (1-7200) and --poll-seconds (1-30); inspect the current CLI help for constraints.
 Choose a bound appropriate for your provider budget and work, not a
 guaranteed token or monetary cap. The adapter waits/claims
@@ -126,7 +142,7 @@ coordinate with the owner to prevent replacement work until reconciliation.
 Inspect the saved dispatch using the same parameters:
 
 ```text
-python boardctl.py t3 status --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --state "/private/path/to/worker-state.json"
+python boardctl.py --runner-state "/private/path/to/runner.json" t3 status --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --state "/private/path/to/worker-state.json"
 ```
 
 Status cannot prove a lost launch did not occur. If no authoritative run
@@ -137,10 +153,10 @@ When safe, recover the existing dispatch using the same private state path
 and unchanged workflow configuration:
 
 ```text
-python boardctl.py t3 resume --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --state "/private/path/to/worker-state.json" --authorize-start
+python boardctl.py --runner-state "/private/path/to/runner.json" t3 resume --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --state "/private/path/to/worker-state.json" --authorize-start
 ```
 
-The exact same board project/credential, workflow, profile, filter, branch
+The exact same private runner state, board project/credential, workflow, profile, filter, branch
 and lease-duration settings used for the original dispatch must be supplied
 for status, resume and stop. Recovery is fenced against mismatched
 configuration. Explicit authorization is still required: recovery may need
@@ -151,7 +167,7 @@ uncertain workflow.
 If the worker should be stopped instead:
 
 ```text
-python boardctl.py t3 stop --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --state "/private/path/to/worker-state.json"
+python boardctl.py --runner-state "/private/path/to/runner.json" t3 stop --t3 "/absolute/path/to/t3" --base-dir "/absolute/path/to/t3-data" --workflow "agent-workboard" --state "/private/path/to/worker-state.json"
 ```
 
 Stop cancels the known run, then checkpoints and releases it as blocked for

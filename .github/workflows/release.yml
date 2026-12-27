@@ -35,6 +35,7 @@ jobs:
       - name: Validate optional T3 CLI and workflow template (no provider)
         run: |
           python boardctl.py t3 --help
+          python boardctl.py runner --help
           node tests/t3_template_smoke.mjs
       - name: Build deterministic runtime package
         run: python scripts/build_release.py --tag "$GITHUB_REF_NAME" --output-dir dist

@@ -759,7 +759,7 @@ class Handler(BaseHTTPRequestHandler):
         )
         oversight_report = (len(parts) == 5 and parts[0] == "projects" and parts[2] == "oversight"
                             and ((method == "PATCH" and parts[3] == "capabilities")
-                                 or (method == "POST" and parts[3] in ("usage", "evidence"))))
+                                 or (method == "POST" and parts[3] in ("usage", "evidence", "execution"))))
         if (runner_report or oversight_report) and browser_session is not None:
             raise AuthError(403, "Local runner reporting requires an explicit scoped bearer")
         # Avoid allocating durable replay slots for unauthorised scopes.

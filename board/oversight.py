@@ -635,7 +635,7 @@ def validate_metadata(c,tail,method,body,request_keys=()):
     if method in ("POST","PATCH"):
         # The exact lease proof is accepted only in the dedicated field for
         # fenced reports, never duplicated inside user-visible metadata.
-        fenced=(len(tail)==2 and tail[0] in ("usage","evidence") and method=="POST")
+        fenced=(len(tail)==2 and tail[0] in ("usage","evidence","execution") and method=="POST")
         visible={k:v for k,v in body.items() if not (fenced and k=="lease_id")}
         extra=(body.get("lease_id"),) if fenced and isinstance(body.get("lease_id"),str) else ()
         reject_visible_secrets([tail,visible],receipts+extra)
@@ -736,6 +736,9 @@ def _dispatch(board,c,project,tail,method,query,body,principal,now):
         candidates=recommended(ctx,task,route)
         return {"task_id":task,"requirements":ctx["oversight"]["requirements"].get(task,requirements({})),
                 "candidates":candidates,"model_advice":model_advice(c,project,task,ctx,candidates,row)}
+    if len(tail)==2 and tail[0]=="execution" and method=="POST":
+        from .mission import report
+        return report(board,c,project,_id(tail[1]),body,principal,now)
     if len(tail)==2 and tail[0]=="usage" and method=="POST":
         return _report_usage(board,c,project,_id(tail[1]),body,principal,now)
     if len(tail)==2 and tail[0]=="evidence":

@@ -3,6 +3,9 @@
 [![CI](https://github.com/KareszD/agent-workboard/actions/workflows/ci.yml/badge.svg)](https://github.com/KareszD/agent-workboard/actions/workflows/ci.yml) · [Stable releases](https://github.com/KareszD/agent-workboard/releases/latest) · [MIT License](LICENSE)
 
 **A project board built for people supervising autonomous agents.**
+
+[Mission control: follow agents live](docs/mission-control.md) with observed actions, queue and review-time metrics, and transparent reported token/cost coverage. No model calls for status updates.
+
 Small, private by default, self-hostable, and designed so a worker can get useful
 work from a compact command instead of scraping a dashboard.
 

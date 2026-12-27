@@ -352,6 +352,8 @@ class Board:
             c.executescript(github_events.SCHEMA)
             from .overview import SCHEMA as OVERVIEW_SCHEMA
             c.executescript(OVERVIEW_SCHEMA)
+            from .mission import SCHEMA as MISSION_SCHEMA
+            c.executescript(MISSION_SCHEMA)
         finally:
             if self._anchor is None:
                 c.close()
@@ -1882,7 +1884,7 @@ class Board:
         if tail and tail[0] == "overview":
             from . import overview
             if method == "GET":
-                if tail != ["overview"] or query:
+                if tail not in (["overview"],["overview","live"],["overview","metrics"]) or query and tail != ["overview","live"]:
                     raise BoardError(404, "Overview route not found")
                 c = self._connect()
                 try:
@@ -1891,6 +1893,13 @@ class Board:
                     self._project(c, project_id)
                     principal = self._fresh_member_principal(c, principal)
                     self._scope(principal, project_id)
+                    self._permit(principal,"admin","owner","agent","viewer")
+                    if tail==["overview","live"]:
+                        from .mission import snapshot
+                        return snapshot(c,project_id,query,time.time())
+                    if tail==["overview","metrics"]:
+                        from .flow_metrics import snapshot
+                        return snapshot(c,project_id,time.time())
                     return overview.summary(self, c, project_id, principal, time.time())
                 finally:
                     c.close()

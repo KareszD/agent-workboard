@@ -559,6 +559,22 @@ class Runner:
         self.save(body["review_kind"])
 
 
+    def terminal_telemetry(self, status):
+        # Opt-in and transport-only: report a verified workflow terminal state
+        # once, not its result, steps, prompt, provider, cost or test verdict.
+        if not getattr(self.args,"report_terminal",False) or status not in TERMINAL:
+            return
+        raw=hashlib.sha256(canonical([self.s["nonce"],self.s["run_id"],status])).digest()[:16]
+        body={"report_id":str(uuid.UUID(bytes=raw,version=4)),"lease_id":self.lease,
+              "steps":[{"action":"workflow","outcome":status,"count":1}]}
+        if self.runner_id:body["runner_id"]=self.runner_id
+        try:
+            self.req("POST",self.c.project_path("/oversight/execution/")+safe_id(self.s["task_id"]),body)
+        except Exception:
+            # Standalone boardctl can raise __main__.BoardError rather than the
+            # package type. This deliberately isolates only the optional POST.
+            pass
+
     def monitor(self, initial=None):
         deadline = time.monotonic() + bounded(self.args.max_seconds, 1, 7200, "Run seconds")
         poll = bounded(self.args.poll_seconds, 1, 30, "Poll seconds")
@@ -568,6 +584,7 @@ class Runner:
             if data is None:
                 data = self.show()
             _, status, result = data
+            if status in TERMINAL:self.terminal_telemetry(status)
             if status == "completed":
                 self.save(terminal_status=status)
                 # Fenced submit itself revalidates the live receipt. A terminal
@@ -585,6 +602,7 @@ class Runner:
                 return self.snapshot()
             if status in {"paused", "skipped"} or time.monotonic() >= deadline:
                 terminal = self.stop_run()
+                self.terminal_telemetry(terminal)
                 self.block_after_stop(terminal)
                 return self.snapshot()
             if time.monotonic() >= renew_at:

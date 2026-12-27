@@ -128,6 +128,15 @@ class BridgeTests(unittest.TestCase):
         parsed = boardctl.parser().parse_args(args)
         return t3bridge.execute(parsed, client or self.c)
 
+    def test_opt_in_terminal_counter_is_fenced_not_a_test_result(self):
+        task=self.add()
+        self.assertEqual(self.bridge("run","--report-terminal")["stage"],"review")
+        data=self.a.request("GET","/projects/demo/overview/live")[0]
+        e=[e for e in data["events"] if e["type"]=="execution_reported"]
+        self.assertEqual(len(e),1)
+        self.assertEqual((e[0]["task_id"],e[0]["steps"]),(task,[{"action":"workflow","count":1,"outcome":"completed"}]))
+        self.assertNotIn("Literal",json.dumps(data))
+
     def test_explicit_run_and_review(self):
         task = self.add()
         plan = self.bridge("plan")

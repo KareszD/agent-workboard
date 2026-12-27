@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.4
+
+- Add **Mission control**: scoped live board/hook timeline, paged history, worker and lease signals, and 24-hour measured delivery, latency, queue age and reported token/cost coverage.
+- Optional coalesced counters work through the existing CLI with exact lease/runner checks. The T3 bridge can report a verified terminal workflow transition without revealing provider data or starting additional work. See [Mission control](docs/mission-control.md).
+
 ## 0.5.3
 
 - Add an original project Overview landing page with current status, distinct

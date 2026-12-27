@@ -29,7 +29,7 @@ const setPref=(key,val)=>{try{localStorage.setItem(key,val)}catch{}};
 // storage before any network request. New sessions never store API tokens.
 let legacyTabToken=readStore('workboard.token');
 writeStore('workboard.token','');
-const views={overview:'Overview',board:'Work queue',review:'Review inbox',workflows:'Workflows',oversight:'Oversight',agents:'Agents',activity:'Activity',setup:'Agent setup',member:'My workspace',settings:'Settings'};
+const views={mission:'Mission control',overview:'Overview',board:'Work queue',review:'Review inbox',workflows:'Workflows',oversight:'Oversight',agents:'Agents',activity:'Activity',setup:'Agent setup',member:'My workspace',settings:'Settings'};
 const state={me:null,session:null,health:{},projects:[],project:'',tasks:[],stats:{},workers:[],events:[],tokens:[],routing:null,profile:null,memberData:null,version:{},view:'overview',mode:getPref('workboard.mode')||((window.matchMedia&&window.matchMedia('(max-width:760px)').matches)?'list':'board'),query:'',priority:'',status:'',error:'',loading:true,selected:'',last:'',busy:false,update:{managed:false,can_install:false,state:'idle'},updateOffline:false,updateVerified:false,rollbackVerified:false,maintenancePending:false,updatePollExpired:false,updateNoticeDismissed:false,updateUnknownSince:0,updateRequestedVersion:'',updateSubmitting:false};
 const copyValues=new Map();
 let toastTimer;
@@ -68,7 +68,7 @@ function avatar(name){return '<span class="avatar" aria-hidden="true">'+h(String
 function workerLabel(name){return name?'<span class="worker-label">'+avatar(name)+h(name)+'</span>':'<span class="muted">Unassigned</span>'}
 function safeExternal(v){try{const u=new URL(String(v));return u.protocol==='https:'&&['github.com','www.github.com'].includes(u.hostname.toLowerCase())?u.href:''}catch{return ''}}
 function actionKey(){if(typeof crypto.randomUUID==='function')return crypto.randomUUID();return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')}
-async function api(path,method='GET',body,token=''){
+async function api(path,method='GET',body,token='',signal=null){
   const headers={'Accept':'application/json'};
   if(token)headers.Authorization='Bearer '+token;
   if(state.me?.id&&!['/health','/me','/setup'].includes(path))headers['X-Workboard-Identity']=state.me.id;
@@ -77,6 +77,7 @@ async function api(path,method='GET',body,token=''){
   const init={method,headers,cache:'no-store',credentials:path==='/health'?'omit':'same-origin',redirect:'error'};
   if(body!==undefined)init.body=JSON.stringify(body);
   if(typeof AbortSignal.timeout==='function')init.signal=AbortSignal.timeout(16000);
+  if(signal)init.signal=init.signal&&typeof AbortSignal.any==='function'?AbortSignal.any([signal,init.signal]):signal;
   let response;try{response=await fetch(API+path,init)}catch(e){if(method!=='GET'&&method!=='HEAD')throw new Error('The request outcome is unknown. Refresh current board or token state before retrying.');throw e}
   let data;
   try{data=await response.json()}catch{data={}}
@@ -94,7 +95,7 @@ function routeAwareStatus(t){return lane(t)==='blocked'?'Blocked':lane(t)==='rea
 const lanes=[['ready','Ready','Eligible to claim','→'],['active','In progress','Currently claimed','●'],['review','Review','Human approval','✓'],['blocked','Blocked','Needs intervention','!'],['done','Done','Completed','↗']];
 function heading(eyebrow,title,description,actions=''){return '<section class="page-heading"><div><p class="eyebrow"><span class="pulse-dot"></span>'+h(eyebrow)+'</p><h1>'+h(title)+'</h1><p class="description">'+h(description)+'</p></div>'+(actions?'<div class="heading-actions">'+actions+'</div>':'')+'</section>'}
 function empty(title,description,action='',error=false){return '<div class="panel empty'+(error?' error':'')+'"><div class="empty-symbol" aria-hidden="true">'+(error?'!':'◈')+'</div><h2>'+h(title)+'</h2><p>'+h(description)+'</p>'+action+'</div>'}
-function setView(view){if(!Object.hasOwn(views,view))view='overview';const old=state.view;state.view=view;state.query='';state.priority='';state.status='';history.replaceState(null,'','#'+view);render();if(old==='overview'&&view!=='overview')void refresh({force:true});else void refreshSupplement()}
+function setView(view){if(!Object.hasOwn(views,view))view='overview';const old=state.view;if(old==='mission'&&view!=='mission')missionEnd();state.view=view;state.query='';state.priority='';state.status='';history.replaceState(null,'','#'+view);render();if(['overview','mission'].includes(old)&&!['overview','mission'].includes(view))void refresh({force:true});else void refreshSupplement()}
 function readView(){const v=location.hash.slice(1);return Object.hasOwn(views,v)?v:'overview'}
 function setConnected(connected){const dot=$('#server-dot');dot.className='pulse-dot'+(connected?'':' offline');$('#server-label').textContent=connected?'Server connected':'Connection unavailable'}
 function renderNav(){
@@ -376,8 +377,90 @@ async function ovKnowledgeEdit(name){if(!ovManage())return;const scope=currentSc
 async function ovClick(b){const a=b.dataset.ov;if(a==='notice-refresh'||a==='notice-wait'||a==='notice-mark'){if(a==='notice-mark')ovNoticeMark();else{const pending=ovNoticeCheck(a==='notice-wait');if(state.view==='oversight')render();await pending}if(state.view==='oversight')render();else renderNav();return}if(a==='section'){const o=ovEnsure();if(!Object.hasOwn(ovSections,b.dataset.section))return;o.section=b.dataset.section;if(state.view!=='oversight'){setView('oversight');return}render();await Promise.all([ovFetch(),ovNoticeCheck()]);if(state.view==='oversight')render();return}if(a==='refresh'){await Promise.all([ovFetch(),ovNoticeCheck()]);if(state.view==='oversight')render();return}if(a==='task-refresh'){if(state.selected)await ovTaskFetch(state.selected);return}if(a==='capability'){await ovCapability(b.dataset.id);return}if(a==='knowledge-open'){await ovKnowledgeOpen(b.dataset.name);return}if(!ovManage())throw Error('Project owner access required.');if(a==='policy')await ovPolicyModal(b.dataset.id);else if(a==='pause')await ovPolicyModal('*',true);else if(a==='clear-inherited')await ovClearInherited(b.dataset.id);else if(a==='requirements')await ovRequirementsModal();else if(a==='git-link')await ovGitLink();else if(a==='knowledge-new'||a==='knowledge-edit')await ovKnowledgeEdit(b.dataset.name)}
 async function ovSubmit(form,type,data){const scope=currentScope(),epoch=modalEpoch,id=form.dataset.id;if(!ovManage()||form.dataset.project!==scope.project)throw Error('Project or permissions changed. Refresh first.');let path,method='PATCH',body;if(type==='ov-policy'){if(data.confirm!=='yes')throw Error('Confirm all admission policy values.');path='/policy'+(id==='*'?'':'/'+encodeURIComponent(id));body={max_active:ovNumberValue(data.max_active,128,true),daily_reported_tokens:ovNumberValue(data.daily_reported_tokens,1e12,true),daily_reported_usd_micros:ovDollarValue(data.daily_usd,1e12,true)}}else if(type==='ov-clear-inherited'){if(data.confirm!=='yes')throw Error('Explicitly confirm clear of this member-wide inherited cap.');const current=await api(ovPath('/policy'));if(!sameScope(scope)||epoch!==modalEpoch)return;const row=arr(current.subjects).find(x=>x.subject_id===id);if(!row||row.inherited_member_id!==form.dataset.member)throw Error('Inherited cap changed. Refresh and inspect it first.');path='/policy/'+encodeURIComponent(id);body={max_active:null,daily_reported_tokens:null,daily_reported_usd_micros:null}}else if(type==='ov-cap-review'){if(data.confirm!=='yes')throw Error('Confirm exact profile review.');path='/capabilities/'+encodeURIComponent(id)+'/review';body={expected_digest:form.dataset.digest,reviewed:form.dataset.reviewed==='true'}}else if(type==='ov-req'){if(state.selected!==id)throw Error('Task changed.');path='/requirements/'+encodeURIComponent(id);body=ovReqBody(data)}else if(type==='ov-git-link'){if(state.selected!==id)throw Error('Task changed.');if(!/^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$/.test(data.commit_sha))throw Error('Enter a full 40- or 64-character commit object ID.');path='/git/'+encodeURIComponent(id);body={repository_alias:data.repository_alias,commit_sha:data.commit_sha.toLowerCase(),pr_number:ovNumberValue(data.pr_number,Number.MAX_SAFE_INTEGER,true)};if(body.pr_number===0)throw Error('PR number must be positive or blank.')}else if(type==='ov-knowledge'){const name=String(data.name||'').trim();if(!/^[a-z][a-z0-9-]{0,31}$/.test(name))throw Error('Enter a short lowercase pack name.');path='/knowledge/'+encodeURIComponent(name);method='POST';body={kind:data.kind,content:data.content,expected_version:Number(form.dataset.version)}}else throw Error('Unsupported action.');try{await api(ovPath(path),method,body)}catch(e){if(!sameScope(scope)||epoch!==modalEpoch)return;if(e.status===409)throw Error(e.message+' Close and reopen the current view before changing anything.');if(!e.status)throw Error('Request outcome unknown. Refresh current state before retrying.');throw e}if(!sameScope(scope)||epoch!==modalEpoch)return;closeModal();if(type==='ov-req'||type==='ov-git-link'){await ovTaskFetch(id);await refresh({force:true});notify('Task oversight updated');return}await ovFetch();if(state.view==='oversight')render();notify(type==='ov-knowledge'?'Knowledge version published':'Oversight policy updated')}
 
+// Mission Control follows committed events while this view is visible. No AI calls.
+let missionSession=null;
+function missionEnd(){if(missionSession){missionSession.abort.abort();clearTimeout(missionSession.timer)}missionSession=null}
+function missionValid(s){return missionSession===s&&state.view==='mission'&&sameScope(s.scope)&&!s.abort.signal.aborted}
+function missionPresent(s){return missionValid(s)&&!document.hidden&&!updateLocked()}
+function missionDuration(n){if(n==null||!Number.isFinite(n))return 'Unknown';return n<60?Math.round(n)+'s':n<3600?Math.round(n/60)+'m':(n/3600).toFixed(1)+'h'}
+function missionNum(n){return Number.isSafeInteger(n)&&n>=0?n.toLocaleString():'Not reported'}
+const missionNames={claimed:'Claimed task',checkpoint:'Saved checkpoint',submitted:'Submitted for review',approved:'Approved submission',released:'Released task',lease_revoked:'Lease revoked',lease_expired:'Lease expired',rework_requested:'Requested rework',workflow_gate_approved:'Approved workflow gate',workflow_gate_rework:'Returned workflow gate',task_message_posted:'Posted task message',execution_reported:'Reported hook activity',evidence_reported:'Filed evidence',usage_reported:'Reported usage',git_delivery_recorded:'Recorded Git delivery',overview_evidence_pinned:'Pinned evidence',task_created:'Created task',task_edited:'Edited task'};
+function renderMission(){
+  return heading('Project operations','Mission control','Follow what agents actually report. No model is asked to narrate its work.',button('Project overview','data-view-link="overview"'))+
+    '<div class="mission-grid"><section class="panel panel-padded mission-feed"><div class="wf-panel-head"><h2>Live activity</h2><span role="status" id="mc-state">Connecting…</span></div><div class="action-row"><label>Agent <select id="mc-actor" aria-label="Filter by agent"></select></label><label>Show <select id="mc-group" aria-label="Filter by activity type">'+['all','work','execution','review','evidence','usage','communication'].map(x=>'<option value="'+x+'">'+(x==='all'?'All activity':x)+'</option>').join('')+'</select></label>'+button('Pause live','data-mc="pause" id="mc-pause"')+'</div><small class="muted">Newest first. Filters apply to loaded history. Hook counters are self-reported, not a transcript. No heartbeats in the timeline.</small><ol id="mc-rows" class="mission-rows"></ol>'+button('Pause &amp; load earlier activity','data-mc="older" id="mc-older"')+'</section><div class="mission-aside"><section class="panel panel-padded"><h2>Agent signals</h2><p class="muted">A lease reserves work. A runner heartbeat only means its adapter checked in, not that a model is executing.</p><div id="mc-workers"></div></section><section class="panel panel-padded"><h2>Flow &amp; usage</h2><div id="mc-metrics"></div></section></div></div>'
+}
+function missionPaint(s){
+  if(!missionValid(s)||!$('#mc-rows'))return;
+  $('#mc-state').textContent=s.status;$('#mc-pause').textContent=s.paused?'Resume live':'Pause live';
+  const timeline=Array.from(new Map([...s.rows,...s.history].map(e=>[e.id,e])).values()),actors=new Map([...s.workers.map(w=>[w.key,w.label]),...timeline.map(e=>[e.actor_key,e.actor])]);if(s.actor&&!actors.has(s.actor))actors.set(s.actor,'Selected agent');
+  const select=$('#mc-actor'),opts='<option value="">All agents</option>'+[...actors].sort((a,b)=>a[1].localeCompare(b[1])).map(([k,v])=>'<option value="'+h(k)+'">'+h(v)+' · '+h(k.slice(0,4))+'</option>').join('');
+  if(select.innerHTML!==opts)select.innerHTML=opts;select.value=s.actor;$('#mc-group').value=s.group;
+  const rows=timeline.filter(e=>(!s.actor||e.actor_key===s.actor)&&(s.group==='all'||e.group===s.group));
+  const html=rows.map(e=>'<li><span class="mc-dot '+h(e.group)+'"></span><div><strong>'+h(e.evidence_kind?'Filed '+e.evidence_kind+' evidence':missionNames[e.type]||'Board action')+'</strong> <span>'+h(e.actor)+'</span>'+(e.tests?'<small>'+h(['passed','failed','skipped'].map(k=>missionNum(e.tests[k])+' '+k).join(' · '))+'</small>':'')+(Array.isArray(e.steps)?'<small>'+h(e.steps.length?e.steps.map(x=>x.action+' '+x.outcome+' ×'+x.count).join(' · '):'Detail retention elapsed')+'</small>':'')+'<small>'+h(formatDate(e.at))+'</small></div>'+(e.task_id?button(h(e.task_id),'data-task="'+h(e.task_id)+'"','button subtle'):'')+'</li>').join('')||'<li class="muted">'+(s.loaded?'No matching activity in loaded history.':'Waiting for the first snapshot.')+'</li>';
+  if(s.lastRows!==html||!$('#mc-rows').children.length){s.lastRows=html;$('#mc-rows').innerHTML=html}
+  $('#mc-older').hidden=!s.before||s.history.length>=320;$('#mc-older').disabled=!!s.loadingHistory;
+  const workers=s.workers.filter(w=>!s.actor||w.key===s.actor);
+  $('#mc-workers').innerHTML=workers.map(w=>'<article class="mc-worker"><strong>'+h(w.label)+'</strong><span>'+h((w.tasks||[]).length?w.tasks.map(t=>(t.fresh?'Held ':'Expired ')+t.task_id).join(', '):(new Date(w.last_board_contact).getTime()>Date.now()-900000?'Idle · no held task':'Offline · no recent board contact'))+'</span><small>'+h(w.last_runner_heartbeat?'Runner heartbeat '+ago(w.last_runner_heartbeat):'Runner heartbeat not reported')+' · '+h('Board contact '+ago(w.last_board_contact))+'</small></article>').join('')||'<p class="muted">No matching recorded worker.</p>';
+  const m=s.metrics,el=$('#mc-metrics');if(!m){el.textContent=s.metricError||'Loading measured activity…';return}
+  const t=m.throughput,l=m.latency,u=m.usage,q=m.queues;
+  const htmlMetrics='<p class="muted">Project totals · rolling 24 hours · '+h(formatDate(m.as_of))+'</p>'+[
+    ['Submitted / approved / rework', [t.submitted_attempts,t.approved_attempts,t.rework_attempts].map(missionNum).join(' / ')],
+    ['Workflow gates approved / returned',[t.workflow_gate_approvals,t.workflow_gate_reworks].map(missionNum).join(' / ')],
+    ['Median claim → submit',missionDuration(l.claim_to_submit.median_seconds)+' ('+missionNum(l.claim_to_submit.samples)+' matched)'],
+    ['Median submit → decision',missionDuration(l.submit_to_decision.median_seconds)+' ('+missionNum(l.submit_to_decision.samples)+' matched)'],
+    ['Reported input / output tokens',missionNum(u.input_tokens)+' / '+missionNum(u.output_tokens)],
+    ['Reported cost',u.priced_reports?'$'+(u.known_usd_micros/1e6).toFixed(4)+' across '+missionNum(u.priced_reports)+' priced reports':'Not reported'],
+    ['Reporting coverage',missionNum(u.coverage.with_report)+' of '+missionNum(u.coverage.submitted_attempts)+' observed submitted attempts'],
+    ...Object.entries(q).map(([k,v])=>[k+' queue',missionNum(v.count)+' · oldest recorded '+missionDuration(v.oldest_age_seconds)+' ('+missionNum(v.attributed_count)+' dated)'])
+  ].map(([k,v])=>'<div class="mc-stat"><span>'+h(k)+'</span><strong>'+h(v)+'</strong></div>').join('')+
+    (u.groups.length?'<details><summary>Reported provider / tier</summary>'+u.groups.map(g=>'<p>'+h(g.provider+' / '+g.model_tier+' · '+missionNum(g.input_tokens)+' in, '+missionNum(g.output_tokens)+' out')+'</p>').join('')+'</details>':'')+
+    '<p class="muted">Measured attempts only. Missing price or usage is unknown, not zero. '+h(missionNum(u.unpriced_reports))+' unpriced reports. '+h(missionNum(m.quality.excluded_events))+' history events and '+h(missionNum(m.quality.excluded_reports))+' report rows excluded from analysis. No estimates or provider calls.</p>';
+  if(el.dataset.stamp!==m.as_of){el.innerHTML=htmlMetrics;el.dataset.stamp=m.as_of}
+}
+function missionClearData(s){s.rows=[];s.history=[];s.workers=[];s.metrics=null;s.before=null;s.loaded=false;s.lastRows=null}
+async function missionTick(s){
+  if(!missionPresent(s)||s.paused||s.running)return;s.running=true;let delay=250;
+  try{
+    if(!s.loaded||s.dirty||Date.now()-s.snapAt>=60000){
+      const snap=await api(projectPath('/overview/live'),'GET',undefined,'',s.abort.signal);
+      if(!missionPresent(s)||s.paused)return;
+      s.rows=arr(snap.events);s.workers=arr(snap.workers);s.cursor=snap.cursor;if(!s.history.length)s.before=snap.next_before;s.dirty=false;s.loaded=true;s.snapAt=Date.now();s.status='Following live';missionPaint(s)
+    }
+    if(!s.metricsAt||Date.now()-s.metricsAt>=60000||s.metricDirty&&Date.now()-s.metricsAt>=30000){
+      s.metricDirty=false;maybeRenewSession();
+      s.metricsAt=Date.now();try{s.metrics=await api(projectPath('/overview/metrics'),'GET',undefined,'',s.abort.signal);s.metricError=''}
+      catch(e){if([401,403,409].includes(e.status))throw e;s.metrics=null;s.metricError='Metrics unavailable; no partial totals.'}
+      if(!missionPresent(s)||s.paused)return;missionPaint(s)
+    }
+    const next=await api(projectPath('/events/wait?since='+s.cursor+'&timeout=10&limit=50'),'GET',undefined,'',s.abort.signal);
+    if(!missionPresent(s)||s.paused)return;
+    if(next.outcome==='draining'){s.status='Service updating';delay=5000}
+    else if(next.latest_cursor>s.cursor){
+      if(next.has_more||arr(next.events).some(e=>e.type!=='heartbeat')){s.dirty=true;s.metricDirty=true;delay=Math.max(100,2000-(Date.now()-s.snapAt))}
+      else{s.cursor=next.next_cursor;delay=200}
+    }
+    else{s.status='Following live';delay=50}
+    s.backoff=1000
+  }catch(e){if(!missionPresent(s)||s.paused)return;
+    if([401,403,409].includes(e.status)){missionClearData(s);s.paused=true;s.status='Access changed. Sign in again.';s.metricError='Not available.';void refresh({force:true})}
+    else{s.status='Reconnecting · last snapshot retained';s.dirty=true;delay=s.backoff;s.backoff=Math.min(30000,s.backoff*2)}
+  }finally{s.running=false;if(missionPresent(s)){missionPaint(s);if(!s.paused)s.timer=setTimeout(()=>missionTick(s),delay)}}
+}
+function missionStart(){
+  if(!state.project||!state.me||state.view!=='mission'||document.hidden)return;
+  if(missionSession&&missionValid(missionSession)){missionPaint(missionSession);return}
+  missionEnd();const s={scope:currentScope(),abort:new AbortController(),status:'Connecting…',paused:false,running:false,rows:[],workers:[],history:[],group:'all',actor:'',metrics:null,cursor:0,backoff:1000,dirty:true};missionSession=s;void missionTick(s)
+}
+async function missionAction(type){
+  const s=missionSession;if(!s||!missionPresent(s))return;
+  if(type==='pause'){const paused=!s.paused;missionEnd();const n={...s,abort:new AbortController(),history:paused?s.history:[],before:paused?s.before:null,paused,running:false,status:paused?'Paused':'Reconnecting',dirty:true,loadingHistory:false};missionSession=n;missionPaint(n);if(!paused)void missionTick(n);return}
+  if(type==='older'&&!s.paused&&s.before){await missionAction('pause');return missionAction('older')}
+  if(type==='older'&&s.before&&!s.loadingHistory&&s.history.length<320){s.loadingHistory=true;const before=s.before;try{const d=await api(projectPath('/overview/live?before='+before),'GET',undefined,'',s.abort.signal);if(missionPresent(s)){s.history=s.history.concat(d.events);s.before=d.next_before}}catch(e){if(missionPresent(s)){if([401,403,409].includes(e.status)){missionClearData(s);s.status='Access changed. Sign in again.';s.metricError='Not available.';void refresh({force:true})}else notify('Could not load earlier activity.',true)}}finally{if(missionPresent(s)){s.loadingHistory=false;missionPaint(s)}}}
+}
+document.addEventListener('change',e=>{const s=missionSession;if(s&&missionPresent(s)&&['mc-group','mc-actor'].includes(e.target.id)){s[e.target.id==='mc-group'?'group':'actor']=e.target.value;missionPaint(s)}});
+
 let overviewState={scope:null,data:null,error:'',epoch:0};
-function overviewReset(){overviewState={scope:null,data:null,error:'',epoch:overviewState.epoch+1}}
+function overviewReset(){missionEnd();overviewState={scope:null,data:null,error:'',epoch:overviewState.epoch+1}}
 function overviewCurrent(){return overviewState.scope&&sameScope(overviewState.scope)?overviewState.data:null}
 async function overviewFetch(){
   const scope=currentScope(),epoch=++overviewState.epoch;
@@ -399,7 +482,7 @@ function overviewLink(value){
 }
 function renderOverview(){
   const o=overviewCurrent(),scope=overviewState.scope&&sameScope(overviewState.scope);
-  const head=heading('Project command center','Overview','A verified snapshot of delivery, ownership, consultations and selected evidence.',button('Work queue','data-view-link="board"')+' '+button('Refresh overview','data-overview="refresh"','button primary'));
+  const head=heading('Project command center','Overview','A verified snapshot of delivery, ownership, consultations and selected evidence.',button('Follow agents','data-view-link="mission"')+' '+button('Work queue','data-view-link="board"')+' '+button('Refresh overview','data-overview="refresh"','button primary'));
   if(!o)return head+(scope&&overviewState.error?empty('Overview unavailable',overviewState.error,button('Retry','data-overview="refresh"','button primary'),true):'<div class="panel loading-panel" role="status">Loading the project overview.</div>');
   const s=obj(o.project_status),c=obj(o.contributions),w=obj(o.workers),f=obj(o.flow),q=obj(o.consultations);
   const states=[['total','Tasks',s.total],['done','Done',s.by_status?.done],['active','Active leases',s.active_leases],['ready','Ready',s.by_status?.ready],['review','Awaiting review',s.by_status?.review],['playtest','Needs playtest',s.by_status?.playtest],['blocked','Blocked',s.by_status?.blocked],['stale','Expired leases',s.stale_leases]];
@@ -473,7 +556,7 @@ function render(){
   if(state.error){view.innerHTML=heading('Operations',views[state.view],'Your workspace could not be loaded.')+empty('Unable to connect',state.error,button('Retry','data-action="retry"','button primary'),true);return}
   if(!state.me){view.innerHTML=heading('Operations','Welcome to Workboard','Sign in to manage your agent workspace.')+empty('Connect your workspace','Enter your admin or project token, or initialize a new self-hosted board.',button('Connect','data-action="login"','button primary'));return}
   if(!state.project&&!['setup','settings','member'].includes(state.view)){view.innerHTML='<div id="update-slot">'+versionStatus()+'</div>'+heading('Workspace','Create your first project','Projects keep agents, tasks and work history isolated.')+empty('No projects loaded',updateLocked()?'Project changes and data refresh are paused until the update completes.':canManage()?'Create a project to start coordinating your agents.':'Ask an administrator to grant access to a project.',isAdmin()&&!updateLocked()?button('Create project','data-action="new-project"','button primary'):'');return}
-  const map={overview:renderOverview,board:renderBoard,review:renderReview,workflows:renderWorkflows,oversight:renderOversight,agents:renderAgents,activity:renderActivity,setup:()=>renderSetup(setupDetails),member:()=>renderMember(setupDetails),settings:()=>renderSettings(setupDetails)};
+  const map={mission:renderMission,overview:renderOverview,board:renderBoard,review:renderReview,workflows:renderWorkflows,oversight:renderOversight,agents:renderAgents,activity:renderActivity,setup:()=>renderSetup(setupDetails),member:()=>renderMember(setupDetails),settings:()=>renderSettings(setupDetails)};
   view.innerHTML='<div id="update-slot">'+versionStatus()+'</div>'+map[state.view]();
 }
 function renderStats(){
@@ -1078,6 +1161,7 @@ async function refreshSupplement(){
   if(!state.me||updateLocked())return;
   const project=state.project,view=state.view,scope=currentScope();
   try{
+    if(view==='mission'&&project){render();missionStart();return}
     if(view==='overview'&&project)await overviewFetch();
     if(view==='workflows'&&project)await wfFetch();
     if(view==='oversight'&&project)await ovFetch();
@@ -1138,7 +1222,7 @@ async function refresh({initial=false,force=false}={}){
     writeStore('workboard.project',state.project);
     if(state.project){
       const current=state.project;
-      if(state.view==='overview'){
+      if(state.view==='overview'||state.view==='mission'){
         // Overview's own query-only endpoint must see expired leases before
         // the ordinary queue GETs can reap them. Load queue data on navigation.
         state.tasks=[];state.taskTotal=0;state.partial=false;state.stats={};state.routing=null;
@@ -1406,6 +1490,7 @@ document.addEventListener('click',async e=>{
     if(b.dataset.chat){b.disabled=true;try{if(b.dataset.chat.startsWith('feed-'))await feedAction(b.dataset.chat);else await chatClick(b)}catch(e){notify(e.message,true)}finally{b.disabled=false}return}
     if(b.dataset.wf){b.disabled=true;try{await wfAction(b)}catch(e){notify(e.message,true)}finally{b.disabled=false}return}
     if(b.hasAttribute('data-view')){setView(b.dataset.view);return}
+  if(b.hasAttribute('data-mc')){void missionAction(b.dataset.mc);return}
   if(b.hasAttribute('data-view-link')){if($('#modal').open){closeModal();if($('#modal').open)return}setView(b.dataset.viewLink);return}
   if(b.dataset.task){if($('#modal').open){closeModal();if($('#modal').open)return}
     const id=b.dataset.task,scope=currentScope();
@@ -1492,6 +1577,7 @@ document.addEventListener('keydown',e=>{const graph=e.target.closest?.('[data-wf
 // A back-forward cached page must never resurrect a one-time credential.
 let interruptedMint=false,interruptedMintView='setup';
 window.addEventListener('pagehide',()=>{
+  missionEnd();
   // Credential fields never survive BFCache restoration.
   document.querySelectorAll('input[type="password"]').forEach(input=>{input.value=''});
   if(mintBusy){
@@ -1520,7 +1606,8 @@ try{
   };
 }catch{}
 document.addEventListener('visibilitychange',()=>{
+  if(document.hidden&&state.view==='mission'){missionEnd();return}
   if(document.visibilityState==='visible'&&!authBusy&&!renewBusy&&!state.busy&&!$('#modal').open)void refresh({force:true});
 });
 void refresh({initial:true});
-setInterval(()=>{if(document.visibilityState==='visible'&&state.me&&!state.busy&&!authBusy&&!renewBusy&&!updateLocked()&&!$('#modal').open&&!$('#task-drawer').open)void refresh()},20000);
+setInterval(()=>{if(state.view!=='mission'&&document.visibilityState==='visible'&&state.me&&!state.busy&&!authBusy&&!renewBusy&&!updateLocked()&&!$('#modal').open&&!$('#task-drawer').open)void refresh()},20000);

@@ -112,10 +112,13 @@ class GitDeliveryTest(unittest.TestCase):
             conn.putheader("X-Hub-Signature-256","sha256="+digest)
             conn.putheader("X-GitHub-Delivery",str(uuid.uuid4()))
             conn.putheader("X-GitHub-Event","workflow_run")
+            start=time.monotonic()
             conn.endheaders()
             self.assertEqual(413,conn.getresponse().status)
+            self.assertLess(time.monotonic()-start,5)
         finally:
             conn.close()
+        self.assertEqual("ok",self.ok("GET","/health",None)["status"])
         self.assertEqual(1,len(self.ok("GET",G,self.viewer)["events"]))
 
     def partial(self,raw,secret=SECRET,headers=()):

@@ -64,6 +64,13 @@ class MemberCollaborationTest(unittest.TestCase):
             self.assertEqual([member["id"]],target["mentions"])
             self.assertEqual(member["id"],target["data"]["target"])
             self.assertNotIn(old["id"],json.dumps(target))
+        # Adoption cannot reset the bounded per-member message quota; exact
+        # retry remains available without consuming another receipt.
+        from unittest.mock import patch
+        with patch("board.collaboration.MAX_MESSAGES_PER_ACTOR",2):
+            self.ok("POST",path,new["token"],self.body("second-member-message"))
+            self.assertEqual(429,self.call("POST",path,new["token"],self.body("third-member-message"))[0])
+            self.assertTrue(self.ok("POST",path,new["token"],data)["replayed"])
         # Another human using the same local key must get their own message.
         _,other=self.member("Different chat human")
         separate=self.ok("POST",path,other["token"],data)

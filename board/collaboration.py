@@ -437,8 +437,15 @@ def post_message(board,c,project,task_id,body,principal,now):
         board._assert_runner_claim(c,project,task,body.get("runner_id"))
     if c.execute("SELECT count(*) FROM workboard_task_messages WHERE project_id=?",(project,)).fetchone()[0]>=MAX_MESSAGES_PER_PROJECT:
         raise BoardError(429,"Project message quota reached")
-    if c.execute("""SELECT count(*) FROM workboard_task_messages WHERE project_id=? AND request_scope=?""",
-                 (project,scope)).fetchone()[0]>=MAX_MESSAGES_PER_ACTOR:
+    if author["credential_kind"]=="human" and author["member_id"] and table_exists(c,"auth_credential_grants"):
+        actor_count=c.execute("""SELECT count(*) FROM workboard_task_messages WHERE project_id=?
+             AND (request_scope=? OR request_scope IN (SELECT 'credential:'||token_id
+                  FROM auth_credential_grants WHERE member_id=? AND kind='human'))""",
+             (project,scope,author["member_id"])).fetchone()[0]
+    else:
+        actor_count=c.execute("""SELECT count(*) FROM workboard_task_messages WHERE project_id=? AND request_scope=?""",
+                              (project,scope)).fetchone()[0]
+    if actor_count>=MAX_MESSAGES_PER_ACTOR:
         raise BoardError(429,"Actor message quota reached")
     mid,at=f"msg_{secrets.token_hex(16)}",_iso(now)
     workflow=_workflow_reference(c,project,task_id)

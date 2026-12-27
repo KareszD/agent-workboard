@@ -372,6 +372,27 @@ class Hosted:
             else:
                 needed=set()
             if not needed <= grant["scope"]:
+                # Do not solicit expanded consent for malformed calls, missing
+                # explicit confirmation, or an unfinished legacy handshake.
+                try:
+                    modern=dispatcher.meta(params,method)
+                    if not modern and not dispatcher.legacy_initialized:
+                        raise mcp.ProtocolError(-32600,"Initialize the legacy connection first")
+                    if set(params)-{"name","arguments","_meta"}:
+                        raise mcp.ProtocolError(-32602,"Invalid tool call")
+                    args=params.get("arguments",{})
+                    mcp.validate(args,mcp.ALL[name]["inputSchema"])
+                    if WRITE in needed:
+                        raw=mcp.compact_json(args)
+                        if actual["role"] not in {"agent","owner"}:
+                            return err(403,-32602,"Scoped role cannot authorize a write")
+                        if (mcp.CREDENTIAL.search(raw) or any(x and x in raw for x in bridge.secrets) or
+                                (name=="workboard_post_discussion" and mcp.CHAT_SECRET.search(raw))):
+                            raise mcp.ToolFailure("Write arguments or scoped role are not authorized")
+                except mcp.ProtocolError as exc:
+                    return err(400,exc.code,str(exc))
+                except mcp.ToolFailure:
+                    return err(400,-32602,"Invalid or unconfirmed tool arguments")
                 return self.challenge(h," ".join(sorted(needed|grant["scope"])),error="insufficient_scope")
         result=dispatcher.dispatch(msg)
         if result is None:

@@ -196,6 +196,21 @@ class HostedTests(unittest.TestCase):
         self.assertTrue(self.rpc(call(2,"workboard_post_discussion",{**args,"type":"decision"},modern=True),token)[1]["result"]["isError"])
         read=self.token(READ+" "+CONVERSATION_READ)
         self.assertEqual(self.rpc(msg,read)[0],403)
+        # No invalid or unconfirmed write can solicit extra OAuth scopes.
+        old_read=self.token(READ)
+        invalid=[{**args,"confirm":False},{k:v for k,v in args.items() if k!="confirm"},
+                 {**args,"confirm":1},{**args,"task_id":"not-a-task"},
+                 {**args,"body":" "},{**args,"type":"decision"},
+                 {**args,"body":old_read}]
+        for prior in (old_read,old):
+            for bad in invalid:
+                s,b,h=self.rpc(call(3,"workboard_post_discussion",bad,modern=True),prior)
+                self.assertEqual(s,400)
+                self.assertNotIn("WWW-Authenticate",h)
+                self.assertNotIn(old_read,json.dumps(b))
+            s,b,h=self.rpc(msg,prior)
+            self.assertEqual(s,403)
+            self.assertIn("insufficient_scope",h["WWW-Authenticate"])
         self.assertEqual(self.rpc(msg,old)[0],403)
         with closing(sqlite3.connect(self.path)) as db:
             before="\n".join(db.iterdump())
@@ -367,6 +382,12 @@ class HostedTests(unittest.TestCase):
         token=self.token()
         s,b,_=self.rpc(call(1,"workboard_list_tasks",modern=True),token)
         self.assertEqual(s,200);self.assertNotIn("PRIVATE OTHER MARKER",json.dumps(b))
+        for name,args in [("workboard_create_task",{"title":"x","description":"x","request_id":"x"}),
+                          ("workboard_comment",{"task_id":"T-1","body":"x","request_id":"x"})]:
+            for bad in (args,{**args,"confirm":False},{**args,"confirm":1}):
+                status,_,headers=self.rpc(call(2,name,bad,modern=True),token)
+                self.assertEqual(status,400)
+                self.assertNotIn("WWW-Authenticate",headers)
         s,b,h=self.rpc(call(2,"workboard_create_task",{"title":"x","description":"x","confirm":True,"request_id":"x"},modern=True),token)
         self.assertEqual(s,403);self.assertIn("insufficient_scope",h["WWW-Authenticate"])
         s,b,_=self.browser("grants")

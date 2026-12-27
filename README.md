@@ -34,11 +34,15 @@ cooperating clients; they are not filesystem enforcement.
 ### Option A — Docker Compose
 
 ```sh
-git clone --branch v0.5.5 https://github.com/KareszD/agent-workboard.git
+git clone https://github.com/KareszD/agent-workboard.git
 cd agent-workboard
 docker compose up -d --build --wait
 docker compose exec -T board python -m board init --name owner
 ```
+
+For a pinned production install, check out a published release tag before
+building. The interface and endpoints described in this guide follow the
+current source tree (see the top `Unreleased` entry in [CHANGELOG.md](CHANGELOG.md)).
 
 `init` prints the first administrator token as JSON **once**. Store it in a
 password manager, then open [http://127.0.0.1:8765](http://127.0.0.1:8765)

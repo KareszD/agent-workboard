@@ -67,9 +67,9 @@ loop.
 ### Information architecture and shell
 
 - Sidebar is grouped into the daily loop (Overview, Work queue, Review inbox),
-  Fleet (Agents, Activity, Workflows) and Manage (Oversight, Members & setup,
-  My workspace, Settings). Every existing view remains addressable through a
-  `data-view` button.
+  Fleet (Agents, Mission control, Activity, Workflows) and Manage (Oversight,
+  Members & setup, My workspace, Settings). Every existing view remains
+  addressable through a `data-view` button.
 - Mobile replaces the two scroller rows with an app bar and a fixed bottom tab
   bar (Overview, Queue, Review with count, Agents, More). The **More** sheet
   lists every destination plus theme, new-project and sign-out actions.
@@ -91,7 +91,9 @@ loop.
 
 - A **Needs your attention** queue comes first: submissions awaiting review,
   blocked or owner-held work, and expired leases, each with a direct open
-  action.
+  action. Workflow owner gates are not mistaken for plain owner holds: only an
+  eligible gate appears (as **Owner gate**) and it links to the Review inbox
+  where its decision lives.
 - The eight KPIs remain (kept for the Overview API and tests) but are grouped
   in one compact strip. When task rows are loaded they are counted with the
   same `lane()` model as the Work queue, so the two views agree; otherwise
@@ -178,6 +180,32 @@ loop.
 - The single-file frontend served at `/app.js` and `/styles.css`, because
   prefixed, bridged and hosted deployments rewrite exactly those two assets.
 
+## Verification
+
+Checked on the integrated branch with disposable local data only:
+
+- **Unit/API suite:** `python -m unittest discover -s tests` — **312 tests, OK**
+  (baseline before this pass: 305). Includes the seven new contract tests for
+  `/review` and `/tasks/{task}/activity`.
+- **Browser smokes:** the new `tests/browser_unslop_smoke.py` passes. Twelve of
+  the thirteen existing Chrome smokes pass on this machine; `browser_overview`
+  passed on rerun after one timing failure under heavy parallel load.
+  `browser_hosted_mcp_smoke.py` could not start here because the local OpenSSL
+  build rejects `req -addext` — an environment limitation, not a code path
+  changed by this pass.
+- **Interaction sweep:** 26 end-to-end checks in headless Chrome against a
+  populated demo project and an empty project, covering consistent totals,
+  Review inbox cards, inline approval, drawer evidence order and timeline,
+  command palette page/task jumps, Back/Forward, `/` search focus, theme
+  persistence, setup, first-run checklist and the mobile More sheet — all
+  passed with zero script or console errors.
+- **Layout sweep:** every view at 1440 × 1000, 768 × 1024 and 390 × 844: no
+  page-level horizontal overflow, no rendered UI text below 11 px in the swept
+  regions, and no script errors. Intentional inner scrollers (board columns,
+  wide tables, tab strips) stay inside their containers.
+- **Contrast:** main token pairs measure 5.53–15.25:1 in light and 6.70–15.93:1
+  in dark.
+
 ## Not done / limits
 
 - This pass did not deploy, publish or update any live Workboard instance, and
@@ -195,9 +223,11 @@ loop.
   sessions never trigger it and keep stored-status labels instead.
 - `GET /projects/{project}/review` returns at most 100 full task views per
   request (the UI uses the default 50) and redacts credential-shaped text by
-  pattern before returning it; task detail still returns the underlying text
-  unchanged. `activity` excludes workflow start/hold/resume events that are not
-  tied to a task, and reads the project's event history without a new index to
-  keep the schema unchanged.
+  pattern before returning it (tuned so ordinary phrases such as
+  "bearer token handling" or camel-case identifiers survive); task detail still
+  returns the underlying text unchanged, and an unterminated private-key header
+  is treated conservatively. `activity` excludes workflow start/hold/resume
+  events that are not tied to a task, and reads the project's event history
+  without a new index to keep the schema unchanged.
 - Fake in-app notification delivery, remote provider launch and billing/quota
   attestation remain out of scope, as before.

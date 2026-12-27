@@ -511,15 +511,15 @@ async function overviewFetch(){
   catch(e){if(current()){overviewState.data=null;overviewState.error=e.message||'Unable to load project overview'}}
 }
 async function overviewExtras(current,project,status){
-  let recent=null,attention=null;
-  try{recent=arr((await api(projectPath('/overview/live'))).events)}catch{/* The snapshot stands without the feed. */}
+  const stale=overviewCount(status.stale_leases),total=overviewCount(status.total),done=overviewCount(status.by_status?.done);
+  const liveP=api(projectPath('/overview/live')).then(r=>arr(r.events)).catch(()=>null);
   // Ordinary queue reads reap expired leases, so name individual tasks only
   // while this read-only snapshot reports none. Otherwise show totals.
-  if(current()&&canManage()&&!overviewCount(status.stale_leases)&&overviewCount(status.total)>overviewCount(status.by_status?.done)){
-    try{attention=(await loadTaskPages(project)).tasks}catch{/* Fall back to totals. */}
-  }
+  const attP=current()&&canManage()&&!stale&&total>done?loadTaskPages(project).then(r=>r.tasks).catch(()=>null):Promise.resolve(null);
+  const [recent,loaded]=await Promise.all([liveP,attP]);
+  let attention=current()&&canManage()&&!stale?loaded:null;
   // With nothing open there are no rows to read, and that is just as certain.
-  if(!attention&&canManage()&&!overviewCount(status.stale_leases)&&overviewCount(status.total)===overviewCount(status.by_status?.done))attention=[];
+  if(!attention&&current()&&canManage()&&!stale&&total===done)attention=[];
   return {recent,attention};
 }
 function overviewCount(value){const n=Number(value);return Number.isSafeInteger(n)&&n>=0?n:0}
@@ -547,14 +547,20 @@ function overviewAttention(o){
   const row=(kind,tone,title,detail,action)=>'<li class="attention-item">'+badge(kind,tone)+'<div class="attention-text"><strong>'+h(title)+'</strong><small>'+h(detail)+'</small></div>'+action+'</li>';
   const open=id=>button('Open','data-task="'+h(id)+'" aria-label="Open '+h(id)+'"');
   const reviews=overviewCount(by.review)+overviewCount(by.playtest);
-  if(tasks)for(const t of tasks.filter(t=>lane(t)==='review').sort(oldestSubmission))rows.push(row(t.status==='playtest'?'Playtest':'Review','review',t.id+' · '+t.title,[submittedBy(t)&&'Submitted by '+submittedBy(t),waiting(submittedAt(t))].filter(Boolean).join(' · '),open(t.id)));
-  else if(reviews)rows.push(row('Review','review',plural(reviews,'task')+' waiting for a decision','Read the evidence, then approve or request rework.',button('Open review inbox','data-view-link="review"')));
+  const isGate=t=>t.workflow?.role==='gate';
+  if(tasks){
+    const byId=new Map(tasks.map(t=>[t.id,t])),eligible=t=>isGate(t)&&t.status==='ready'&&!t.workflow.held&&arr(t.depends_on).every(id=>byId.get(id)?.status==='done');
+    // Workflow owner gates are never plain holds; only an eligible gate needs a decision here.
+    for(const t of tasks.filter(t=>lane(t)==='review'&&!isGate(t)).sort(oldestSubmission))rows.push(row(t.status==='playtest'?'Playtest':'Review','review',t.id+' · '+t.title,[submittedBy(t)&&'Submitted by '+submittedBy(t),waiting(submittedAt(t))].filter(Boolean).join(' · '),open(t.id)));
+    for(const t of tasks.filter(eligible).sort(oldestSubmission))rows.push(row('Owner gate','review',t.id+' · '+t.title,'Workflow attempt '+(t.workflow.attempt??1)+' is ready for your decision.',button('Review','data-view-link="review" aria-label="Review '+h(t.id)+' in the Review inbox"')));
+  }else if(reviews)rows.push(row('Review','review',plural(reviews,'task')+' waiting for a decision','Read the evidence, then approve or request rework.',button('Open review inbox','data-view-link="review"')));
   for(const w of arr(o.workers?.items))for(const x of arr(w.stale))rows.push(row('Expired lease','blocked',x.task_id+' · '+x.title,(w.label||'Unknown worker')+(x.expires_at?' · expired '+ago(x.expires_at):''),open(x.task_id)));
-  if(tasks)for(const t of tasks.filter(t=>t.status==='blocked'||t.owner_hold&&!['done','cancelled'].includes(t.status)))rows.push(row(t.owner_hold?'Owner hold':'Blocked','blocked',t.id+' · '+t.title,blockedReasons(t)[0]||'Waiting for an owner decision',open(t.id)));
+  if(tasks)for(const t of tasks.filter(t=>!isGate(t)&&(t.status==='blocked'||(t.owner_hold&&!['done','cancelled'].includes(t.status)))))rows.push(row(t.owner_hold?'Owner hold':'Blocked','blocked',t.id+' · '+t.title,blockedReasons(t)[0]||'Waiting for an owner decision',open(t.id)));
   else if(overviewCount(by.blocked))rows.push(row('Blocked','blocked',plural(overviewCount(by.blocked),'blocked task'),'See why each one cannot be claimed.',button('Show blocked','data-action="show-blocked"')));
   const limit=7,more=rows.length-limit;
-  return '<section class="panel overview-attention" aria-labelledby="attention-heading"><div class="attention-head"><h2 id="attention-heading">'+(canManage()?'Needs your attention':'Needs attention')+'</h2><span class="muted">'+(rows.length?plural(rows.length,'item'):'All clear')+'</span></div>'+
-    (rows.length?'<ul class="attention-list">'+rows.slice(0,limit).join('')+'</ul>'+(more>0?'<div class="attention-clear"><span>'+more+' more.</span>'+button('Open review inbox','data-view-link="review"')+button('Open work queue','data-view-link="board"')+'</div>':''):'<div class="attention-clear"><strong>Nothing is waiting on you.</strong><span>Reviews, blocked work and expired leases show up here.</span></div>')+'</section>';
+  const clear=tasks?'<strong>Nothing is waiting on you.</strong><span>Reviews, blocked work and expired leases show up here.</span>':'<strong>No review submissions, blocked work or expired leases.</strong><span>Eligible workflow owner gates are listed in the Review inbox.</span>';
+  return '<section class="panel overview-attention" aria-labelledby="attention-heading"><div class="attention-head"><h2 id="attention-heading">'+(canManage()?'Needs your attention':'Needs attention')+'</h2><span class="muted">'+(rows.length?plural(rows.length,'item'):tasks?'All clear':'No items')+'</span></div>'+
+    (rows.length?'<ul class="attention-list">'+rows.slice(0,limit).join('')+'</ul>'+(more>0?'<div class="attention-clear"><span>'+more+' more.</span>'+button('Open review inbox','data-view-link="review"')+button('Open work queue','data-view-link="board"')+'</div>':''):'<div class="attention-clear">'+clear+'</div>')+'</section>';
 }
 function onboardingCard(o){
   if(!canManage())return '';
@@ -1348,7 +1354,7 @@ function renderDrawer(t){
 }
 async function openTask(id){
   const dialog=$('#task-drawer');state.selected=id;const scope=currentScope(),requestEpoch=++drawerEpoch;
-  const cached=reviewTask(id)||taskById(id);if(cached)renderDrawer(cached);else $('#drawer-body').innerHTML=drawerHeader(id)+'<div class="drawer-content"><p>Loading task…</p></div>';
+  const cached=taskById(id);if(cached)renderDrawer(cached);else $('#drawer-body').innerHTML=drawerHeader(id)+'<div class="drawer-content"><p>Loading task…</p></div>';
   if(!dialog.open)dialog.showModal();
   try{const res=await api(taskPath(id));if(sameScope(scope)&&requestEpoch===drawerEpoch&&state.selected===id&&dialog.open){renderDrawer(res.task||cached);void activityFetch(id);void chatLoad(id);if((res.task||cached)?.workflow?.role!=='gate')void ovTaskFetch(id)}}catch(e){if(sameScope(scope)&&requestEpoch===drawerEpoch&&state.selected===id){if(!cached)$('#drawer-body').innerHTML=drawerHeader(id)+'<div class="drawer-content"><p class="dialog-error">'+h(e.message)+'</p></div>';else notify(e.message,true)}}
 }
@@ -1701,7 +1707,7 @@ async function handleSubmit(form){
       await api('/tokens/'+encodeURIComponent(id),'DELETE');closeModal();await refreshSupplement();notify('Token revoked');return;
     }
     if(type==='comment'){
-      await api(taskPath(id,'/comments'),'POST',{body:String(data.body).trim()});await refresh({force:true});await openTask(id);notify('Note added');return;
+      await api(taskPath(id,'/comments'),'POST',{body:String(data.body).trim()});form.reset();await refresh({force:true});await openTask(id);notify('Note added');return;
     }
   }catch(e){const message=e.message||'Operation failed';if(err){err.textContent=message;err.hidden=false}else notify(message,true)}
   finally{if(btn)btn.disabled=false}
@@ -1858,7 +1864,7 @@ document.addEventListener('click',async e=>{
   if(action==='revoke-token'&&isAdmin()){revokeModal(b.dataset.token);return}
   if(action==='version-details'){versionModal();return}
   if(action==='check-update'){void checkUpdate();return}
-  const task=(state.view==='review'&&reviewTask(b.dataset.id))||taskById(b.dataset.id)||reviewTask(b.dataset.id);
+  const task=(drawerTask?.id===b.dataset.id&&$('#task-drawer').open&&drawerTask)||taskById(b.dataset.id)||(state.view==='review'&&reviewTask(b.dataset.id));
   if(!task)return;
   if(action==='adopt-task-requester'){requesterModal(task);return}
   if(action==='change-task-routing'&&canManage()){void openTaskRouting(task);return}

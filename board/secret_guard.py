@@ -56,9 +56,9 @@ VISIBLE_SECRET = re.compile(
     r"|(?i:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}"
     r"|(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}"
     r"|-----BEGIN [^-]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [^-]{0,40}PRIVATE KEY-----|\Z)"
-    r"|(?i:bearer )[A-Za-z0-9._~+/-]{16,}"
+    r"|(?i:bearer )(?=[A-Za-z0-9._~+/-]*[0-9])[A-Za-z0-9._~+/-]{16,}"
     r"|(?<![A-Za-z0-9_-])(?=[a-z0-9_-]{0,42}[A-Z])(?=[A-Z0-9_-]{0,42}[a-z])"
-    r"[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"
+    r"(?=[A-Za-z0-9_-]{0,42}[0-9])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"
 )
 
 

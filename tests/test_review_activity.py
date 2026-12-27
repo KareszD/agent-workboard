@@ -143,10 +143,14 @@ class ReviewActivityTest(unittest.TestCase):
         live = self.claim(holder)
         lease = self.claim(task)
         harmless = ["feat/task-activity-timeline-and-review-queue",
-                    "test_review_queue_order_bounds_and_evidence", "0123456789abcdef" * 4]
-        self.submit(task, lease, evidence=[live, lease, FAKE_TOKEN, *harmless])
+                    "test_review_queue_order_bounds_and_evidence", "0123456789abcdef" * 4,
+                    "Fix bearer token/authorization handling",
+                    "RenderPlayerInventoryPanelWhenBackpackOpens"]
+        self.submit(task, lease, evidence=[live, lease, FAKE_TOKEN, *harmless,
+                                           "Authorization: Bearer Abc123def456ghi789jkl"])
         queue = self.get("/review")
-        self.assertEqual(["[REDACTED]"] * 3 + harmless, queue["tasks"][0]["review_evidence"]["evidence"])
+        self.assertEqual(["[REDACTED]"] * 3 + harmless + ["Authorization: [REDACTED]"],
+                         queue["tasks"][0]["review_evidence"]["evidence"])
         text = json.dumps([queue, self.get(f"/tasks/{task}/activity")])
         for secret in (live, lease, FAKE_TOKEN):
             self.assertNotIn(secret, text)

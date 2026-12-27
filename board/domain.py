@@ -334,6 +334,8 @@ class Board:
             if not self._uri:
                 c.execute("PRAGMA journal_mode=WAL")
             c.executescript(_SCHEMA)
+            from .workflows import WORKFLOW_SCHEMA
+            c.executescript(WORKFLOW_SCHEMA)
         finally:
             if self._anchor is None:
                 c.close()
@@ -690,6 +692,7 @@ class Board:
 
     def _route_context(self, c: sqlite3.Connection, project: str, principal: dict | None, now: float,
                        requested: str | None = None) -> dict:
+        from .workflows import claim_context
         registry, bindings = self._runner_views(c, project, principal, now)
         selected = None
         error = None
@@ -710,6 +713,7 @@ class Board:
             "selected": selected, "selection_error": error,
             "requesters":self._requesters(c,project),
             "active_request_members":self._active_request_members(c,project),
+            "workflows": claim_context(c, project, principal),
         }
 
     @staticmethod
@@ -734,9 +738,15 @@ class Board:
                                        and self._shared_request_allowed(r,ctx["requesters"].get(task_id),ctx["active_request_members"])
                                        for r in ctx["registry"].values()):
             blocked.append("No approved online ready runner available for this requester")
+        workflow = ctx.get("workflows", {}).get(task_id)
+        if workflow and workflow["common_block"]:
+            blocked.append(workflow["common_block"])
         return {**route, "manual_allowed": mode in ("manual", "mixed"), "blocked_by": blocked}
 
     def _route_claim_error(self, ctx: dict, task_id: str) -> str | None:
+        workflow = ctx.get("workflows", {}).get(task_id)
+        if workflow and workflow["claim_block"]:
+            return workflow["claim_block"]
         if ctx["selection_error"]:
             return ctx["selection_error"]
         route = self._effective_route(ctx, task_id)
@@ -952,6 +962,8 @@ class Board:
     def _task_route_edit(self, c: sqlite3.Connection, project: str, task_id: str, body: dict,
                          principal: dict, now: float) -> dict:
         row = self._task(c, project, task_id)
+        from .workflows import validate_task_edit
+        validate_task_edit(c,project,task_id,{"routing":body})
         policy = self._route_policy_body(c, project, body, principal, now, inherit=True,
                                          requester=self._requesters(c,project).get(task_id),task_policy=True)
         if row["status"] not in ("ready", "blocked"):
@@ -971,6 +983,12 @@ class Board:
             raise BoardError(403,"A human member profile is required to adopt an unattributed task")
         _only(body,set())
         row = self._task(c,project,task_id)
+        # A workflow freezes the initiating requester across every generated
+        # task. Do not silently attribute individual legacy workflow nodes to
+        # a different human in order to bypass personal runner sharing.
+        if c.execute("SELECT 1 FROM workboard_workflow_steps WHERE project_id=? AND task_id=?",
+                     (project,task_id)).fetchone():
+            raise BoardError(409,"Workflow task requester is fixed by the initiating workflow identity")
         if row["status"] not in ("ready","blocked"):
             raise BoardError(409,"Only ready or blocked unattributed tasks can be adopted")
         existing = self._requesters(c,project).get(task_id)
@@ -1050,6 +1068,9 @@ class Board:
             checkpoint=_decode(row["checkpoint"], None), review_evidence=_decode(row["review_evidence"], None),
             notes=notes, routing=routing, requester=self._requester_view(c,row["project_id"],row["id"]),
         )
+        workflow = route_ctx.get("workflows", {}).get(row["id"])
+        if workflow is not None:
+            result["workflow"] = {k: v for k, v in workflow.items() if k not in ("common_block", "claim_block")}
         if compact:
             total = c.execute(
                 "SELECT COUNT(*) FROM workboard_comments WHERE project_id=? AND task_id=?",
@@ -1160,6 +1181,8 @@ class Board:
         _only(body, {"title", "description", "priority", "status", "kind", "feature",
                      "model_hint", "owner_hold", "touches", "depends_on"})
         row = self._task(c, project, task_id)
+        from .workflows import validate_task_edit
+        validate_task_edit(c, project, task_id, body)
         if row["status"] not in ("ready", "blocked"):
             raise BoardError(409, "Only ready or blocked tasks can be edited; use workflow actions for active/review work")
         fields = self._task_fields(body)
@@ -1246,6 +1269,8 @@ class Board:
             details["runner_id"] = rid
         self._touch_worker(c, project, principal, now)
         self._event(c, project, row["id"], "claimed", principal, details, at)
+        from .workflows import record_actor
+        record_actor(c, project, row["id"], principal, "claimed", at)
         result = self._get_task_result(c, project, row["id"], compact=compact)
         result.update(lease_id=lease_id, lease_expires=_iso(expires))
         if rid or compact:
@@ -1532,13 +1557,16 @@ class Board:
         self._clear_lease(c, project, task_id, status, at)
         self._event(c, project, task_id, "submitted", principal,
                     review, at)
+        from .workflows import record_actor
+        record_actor(c, project, task_id, principal, "submitted", at)
         return self._get_task_result(c, project, task_id)
 
     def _review(self, c: sqlite3.Connection, project: str, task_id: str,
                 action: str, body: dict, principal: dict) -> dict:
         self._permit(principal, "admin", "owner")
-        _only(body, {"note"})
         row = self._task(c, project, task_id)
+        from .workflows import before_task_review, after_task_rework
+        before_task_review(c, project, task_id, action, principal, body)
         now = _iso()
         note = _text(body.get("note", ""), "note", maximum=8000, required=action in ("rework", "revoke"))
         if action == "revoke":
@@ -1561,6 +1589,8 @@ class Board:
         if note:
             self._comment(c, project, task_id, principal, note)
         event = "approved" if action == "approve" else "rework_requested"
+        if action == "rework":
+            after_task_rework(c, project, task_id)
         self._event(c, project, task_id, event, principal, {"note": note}, now)
         return self._get_task_result(c, project, task_id)
 
@@ -1645,6 +1675,9 @@ class Board:
             if query:
                 raise BoardError(400, "Agent renew does not accept query parameters")
             return self._agent_renew(c, project, body, principal, now)
+        if tail and tail[0] == "workflows":
+            from .workflows import handle
+            return handle(self, c, project, method, tail[1:], query, body, principal, now)
         if not tail or tail[0] != "tasks":
             raise BoardError(404, "Route not found")
         if len(tail) == 1:
@@ -1704,6 +1737,19 @@ class Board:
             body = {}
         if not isinstance(body, dict):
             raise BoardError(400, "Expected a JSON object")
+        if tail and tail[0] == "workflows" and (method == "GET" or (method == "POST" and tail == ["workflows", "preview"])):
+            # Lists, run inspection and preview are actual read-only snapshots.
+            # Do not reap expired leases or touch worker presence.
+            from .workflows import handle
+            c = self._connect()
+            try:
+                c.execute("PRAGMA query_only=ON")
+                c.execute("BEGIN")
+                self._project(c, project_id)
+                principal = self._fresh_member_principal(c,principal)
+                return handle(self, c, project_id, method, tail[1:], query, body, principal, time.time())
+            finally:
+                c.close()
         if tail and tail[0] in ("routing", "runners"):
             if query:
                 raise BoardError(400, "Runner routing does not accept query parameters")

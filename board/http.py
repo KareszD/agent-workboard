@@ -493,7 +493,8 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.update.lock:
                 return self.handle_api_locked(parts, query, method, body)
         finally:
-            if method in {"POST", "PATCH", "DELETE"} and 200 <= getattr(self, "_api_response_status", 0) < 300:
+            preview = method == "POST" and len(parts) == 4 and parts[0] == "projects" and parts[2:] == ["workflows", "preview"]
+            if not preview and method in {"POST", "PATCH", "DELETE"} and 200 <= getattr(self, "_api_response_status", 0) < 300:
                 self.server.signal_agent_change()
 
     @staticmethod
@@ -647,9 +648,10 @@ class Handler(BaseHTTPRequestHandler):
         # Register is idempotent by unique scoped credential; heartbeat
         # coalesces one row. Never fill durable mutation fences with presence.
         auth_control = len(parts) >= 3 and parts[0] == "projects" and parts[2] in ("members", "credentials", "pairings")
-        # Member invites/pairing creation return one-time secrets. Like the
-        # existing token issue endpoint, these never allocate replay receipts.
-        key = keys[0] if keys and not runner_report and not auth_control and method in {"POST", "PATCH", "DELETE"} and parts[:1] == ["projects"] else None
+        # Member invites/pairing creation return one-time secrets; workflow
+        # preview is genuinely read-only. Neither allocates replay receipts.
+        workflow_preview = method == "POST" and len(parts) == 4 and parts[0] == "projects" and parts[2:] == ["workflows", "preview"]
+        key = keys[0] if keys and not runner_report and not auth_control and not workflow_preview and method in {"POST", "PATCH", "DELETE"} and parts[:1] == ["projects"] else None
         agent_action = method == "POST" and len(parts) == 4 and parts[0] == "projects" and parts[2:] in (
             ["agent", "claim"], ["agent", "renew"],
         )

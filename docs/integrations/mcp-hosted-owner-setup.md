@@ -48,12 +48,16 @@ evidence that a provider or ChatGPT account is connected.
    (include the configured prefix if present), and confirm the host's next
    request fails. For daily use, create a fresh scoped grant. Add
    workboard:request only when needed and grant it explicitly; task
-   creation/comment tools still require explicit user confirmation.
+   creation/comment/discussion tools still require explicit user confirmation.
 
 ### What the hosted connector can and cannot do
 
 - Read project status and task cards; optionally create ready task requests
-  and comments. Request attribution is the member; it does not claim or
+  and comments. To read conversation records and compact event pointers,
+  separately configure and consent to `workboard:conversation.read`. To
+  post inert discussions, explicitly consent to `workboard:conversation.write`
+  along with conversation-read and request scopes. Existing grants never
+  gain these capabilities automatically. Request attribution is the member; it does not claim or
   launch an execution, approve review, control a runner, or access files.
 - The short-lived OAuth access token is separate from the Workboard
   credential and expires in 15 minutes. This first profile has no

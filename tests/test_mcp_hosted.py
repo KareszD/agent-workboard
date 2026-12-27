@@ -16,7 +16,7 @@ from urllib.parse import urlencode,urlsplit,parse_qs
 
 import boardctl
 from board.http import WorkboardServer
-from board.oauth_grants import READ,WRITE
+from board.oauth_grants import READ,WRITE,CONVERSATION_READ,CONVERSATION_WRITE
 from test_mcp import META,INIT,INITIALIZED,req,call,payload
 
 ORIGIN="https://board.example.invalid"
@@ -32,8 +32,8 @@ class HostedTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path=Path(temp.name)/"board.sqlite"
         env={"BOARD_MCP_HOSTED":"on","BOARD_MCP_PUBLIC_ORIGIN":ORIGIN,"BOARD_BROWSER_ORIGIN":ORIGIN,
-             "BOARD_MCP_CLIENTS_JSON":json.dumps([{"client_id":CLIENT,"redirect_uri":REDIRECT,"label":"Fixture","scopes":[READ,WRITE]},
-                 {"client_id":"fixture-other","redirect_uri":"https://host.example.invalid/other","label":"Other connector","scopes":[READ,WRITE]}])}
+             "BOARD_MCP_CLIENTS_JSON":json.dumps([{"client_id":CLIENT,"redirect_uri":REDIRECT,"label":"Fixture","scopes":[READ,WRITE,CONVERSATION_READ,CONVERSATION_WRITE]},
+                 {"client_id":"fixture-other","redirect_uri":"https://host.example.invalid/other","label":"Other connector","scopes":[READ,WRITE,CONVERSATION_READ,CONVERSATION_WRITE]}])}
         self.env=patch.dict(os.environ,env)
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -157,6 +157,79 @@ class HostedTests(unittest.TestCase):
         self.assertNotIn(token,self.path.read_bytes().decode("latin1"))
         with self.assertRaises(boardctl.BoardError):
             boardctl.Client(self.a.base,token,"demo").request("GET","/me")
+
+    def test_hosted_conversation_read_only_feed_and_rotated_discussion(self):
+        import sqlite3
+        from contextlib import closing
+        old=self.token(READ+" "+WRITE)
+        names={x["name"] for x in self.rpc(req(99,"tools/list",{"_meta":META}),old)[1]["result"]["tools"]}
+        self.assertNotIn("workboard_list_messages",names)
+        self.assertNotIn("workboard_post_discussion",names)
+        self.assertEqual(self.rpc(call(99,"workboard_event_feed",{"since":0},modern=True),old)[0],403)
+        self.assertEqual(self.browser("begin",{**self.params,"scope":READ+" "+CONVERSATION_WRITE})[0],400)
+        # Existing administrator registration does not automatically add the
+        # new scope even if a remote client asks the owner to approve it.
+        from board.oauth_grants import Client
+        clients=self.server.hosted_mcp.store.clients
+        existing=clients[CLIENT]
+        clients[CLIENT]=Client(CLIENT,REDIRECT,"Existing legacy scope",frozenset((READ,WRITE)))
+        try:self.assertEqual(self.browser("begin",{**self.params,"scope":READ+" "+CONVERSATION_READ})[0],400)
+        finally:clients[CLIENT]=existing
+        discussion_scope=" ".join((READ,WRITE,CONVERSATION_READ,CONVERSATION_WRITE))
+        token=self.token(discussion_scope)
+        task=self.a.request("POST","/projects/demo/tasks",{"title":"Hosted discussion fixture"})[0]["task"]["id"]
+        other=self.a.request("POST","/projects/other/tasks",{"title":"Other"})[0]["task"]["id"]
+        other_message=self.a.request("POST",f"/projects/other/tasks/{other}/messages",
+              {"type":"discussion","body":"PRIVATE OTHER CONVERSATION","message_key":"other-private-msg"})[0]["message"]
+        # Real expired receipt must stay unreaped throughout collaboration.
+        self.a.request("POST",f"/projects/demo/tasks/{task}/claim",{})
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("UPDATE workboard_tasks SET lease_expires=1 WHERE project_id='demo' AND id=?",(task,))
+            db.commit()
+        args={"task_id":task,"body":"Hosted request context","confirmed":True,"confirm":True,"request_id":"hosted-discuss"}
+        args.pop("confirmed")
+        msg=call(1,"workboard_post_discussion",args,modern=True)
+        s,b,_=self.rpc(msg,token);self.assertEqual(s,200)
+        first=payload(b);self.assertFalse(first["replayed"]);mid=first["message"]["id"]
+        self.assertTrue(payload(self.rpc(msg,token)[1])["replayed"])
+        self.assertTrue(self.rpc(call(2,"workboard_post_discussion",{**args,"body":"conflict"},modern=True),token)[1]["result"]["isError"])
+        self.assertTrue(self.rpc(call(2,"workboard_post_discussion",{**args,"type":"decision"},modern=True),token)[1]["result"]["isError"])
+        read=self.token(READ+" "+CONVERSATION_READ)
+        self.assertEqual(self.rpc(msg,read)[0],403)
+        self.assertEqual(self.rpc(msg,old)[0],403)
+        with closing(sqlite3.connect(self.path)) as db:
+            before="\n".join(db.iterdump())
+        s,b,_=self.rpc(call(3,"workboard_list_messages",{"task_id":task},modern=True),read)
+        self.assertEqual(payload(b)["messages"][0]["id"],mid)
+        s,b,_=self.rpc(call(4,"workboard_get_message",{"task_id":task,"message_id":mid},modern=True),read)
+        self.assertEqual(payload(b)["message"]["body"],args["body"])
+        s,b,_=self.rpc(call(5,"workboard_event_feed",{"since":0},modern=True),read)
+        self.assertIn(mid,[x.get("message_id") for x in payload(b)["events"]])
+        self.assertNotIn("PRIVATE OTHER",json.dumps(b))
+        self.assertTrue(self.rpc(call(6,"workboard_get_message",{"task_id":task,"message_id":other_message["id"]},modern=True),read)[1]["result"]["isError"])
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(before,"\n".join(db.iterdump()))
+            self.assertEqual(("in_progress",1.0),db.execute("SELECT status,lease_expires FROM workboard_tasks WHERE project_id='demo' AND id=?",(task,)).fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM workboard_workers WHERE project_id='demo' AND id=?",(self.member["credential"]["id"],)).fetchone())
+        member=self.member["member"]["id"]
+        replacement=self.a.request("POST",f"/projects/demo/members/{member}/credentials",{})[0]["credential"]
+        self.a.request("DELETE","/projects/demo/credentials/"+self.member["credential"]["id"])
+        self.assertEqual(self.rpc(msg,token)[0],401)
+        self.cookie,self.identity=self.login(replacement["token"])
+        fresh=self.token(discussion_scope)
+        p=payload(self.rpc(msg,fresh)[1]);self.assertEqual(p["message"]["id"],mid);self.assertTrue(p["replayed"])
+        code=self.code(scope=discussion_scope,client_id="fixture-other",redirect_uri="https://host.example.invalid/other")
+        s,b,_=self.exchange(code,client_id="fixture-other",redirect_uri="https://host.example.invalid/other")
+        self.assertEqual(s,200,b)
+        p=payload(self.rpc(msg,b["access_token"])[1]);self.assertNotEqual(p["message"]["id"],mid)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(2,db.execute("SELECT count(*) FROM workboard_task_messages WHERE project_id='demo'").fetchone()[0])
+            self.assertEqual(0,db.execute("SELECT count(*) FROM workboard_events WHERE type='lease_expired'").fetchone()[0])
+        self.cookie,self.identity=self.login(self.viewer["credential"]["token"])
+        self.assertEqual(self.browser("begin",{**self.params,"scope":discussion_scope})[0],400)
+        viewer=self.token(READ+" "+CONVERSATION_READ)
+        self.assertEqual(self.rpc(call(99,"workboard_list_messages",{"task_id":task},modern=True),viewer)[0],200)
+        self.assertEqual(self.rpc(msg,viewer)[0],403)
 
     def test_hosted_replay_survives_revoked_human_credential_and_is_client_scoped(self):
         token=self.token(READ+" "+WRITE)

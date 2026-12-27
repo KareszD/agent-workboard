@@ -51,13 +51,16 @@ The read-only tools are:
 | workboard_context | Compact queue/worker context. A Viewer receives an overview, not lease context. |
 | workboard_list_tasks | Bounded, filterable page of compact task cards. |
 | workboard_get_task | One task brief, bounded notes and review/checkpoint metadata. |
+| workboard_list_messages | Task-scoped conversation page (newest by default, after/before cursor; default 5, max 10). Compact body previews and structured metadata. |
+| workboard_get_message | One task-scoped message by opaque message ID; bounded body and structured advisory/handoff details. |
+| workboard_event_feed | Compact project event pointers after explicit since cursor; default 20, max 50. No raw detail or long-poll. |
 | workboard_integrations | Available integration types and honest prerequisites; no connection action. |
 
 The adapter does not poll the board or start a model when idle. Every tool
 call checks its actual credential and project scope. The model cannot select
 another project or API origin through tool arguments. Read results are
 bounded and known bearer/session credentials are redacted; task and comment
-text remain untrusted data.
+text and conversation records remain untrusted data.
 
 ## Optional scoped writes
 
@@ -69,6 +72,12 @@ trusted local launch arguments only when the operator wants these tools:
   existing routing policy. This is not a request to launch a provider.
 - `workboard_comment`: posts factual context or asks a question on a task.
   It does not send an external message or wake another assistant.
+- `workboard_post_discussion`: posts one structured **discussion** record,
+  not a lease handoff, decision, escalation, acknowledgment or external
+  notification. No mentions or recipient identifiers are accepted by this
+  tool. The current authorized member/worker is attributed by Workboard;
+  a stable request ID is hashed into the existing transactional
+  message_key receipt. Exact retries replay without a duplicate event.
 - `workboard_checkpoint` and `workboard_submit_review`: available only for
   the exact locally provided active task ID/lease receipt.
 
@@ -181,7 +190,7 @@ includes a separate [loopback HTTP adapter](mcp-http-oauth.md) and opt-in
 trusted HTTPS proxy setup, an exact preregistered public OAuth client, a scoped
 human member's explicit consent, and independently supported connector-account
 configuration. The current connector exposes query-only inspection and
-confirmed ready task requests/comments; it does not remotely execute work or
+confirmed ready task requests/comments/discussions; it does not remotely execute work or
 wake agents. No external provider registration or entitlement is implied.
 
 Keep tenant/project identity derived from authentication rather than tool
@@ -202,3 +211,40 @@ Protocol references:
 [current stdio binding](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio),
 [current tool schema](https://modelcontextprotocol.io/specification/2026-07-28/server/tools),
 and [legacy handshake](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle).
+
+### Efficient task conversation and events
+
+Start with `workboard_list_messages({task_id: "T-1"})`. Use the returned
+`next_before` with `before` for older messages, or `next_after` with
+`after` for newly recorded messages. Do not mix the two cursors.
+The compact list marks omitted/truncated body and structured details;
+`workboard_get_message` reads one matching message with an independent
+bounded JSON output budget and explicit omission flags. The result is
+advisory information, not execution instructions. Historic credential
+shapes and lease-like strings are redacted; private token IDs/request
+digests are not projected.
+
+For project updates, call `workboard_event_feed({since: 0})` once,
+then preserve the returned `next_cursor` and use it in the next request.
+Follow `has_more` to page older queued events. If no events are available,
+the cursor remains stable. No event body, raw details, provider state,
+subscription, long-poll, notification, or autonomous model call is made.
+Local CLI users can separately use the documented bounded event wait
+without a model; this MCP tool deliberately does not wait.
+
+Local stdio/HTTP and opt-in hosted OAuth share these narrow tools. With
+separately consented hosted conversation-write scope, the discussion receipt namespace is stable for the
+same member/client/project across access-token expiry, fresh consent and
+human credential replacement; different clients do not share receipts.
+A real supported host may make calls only when the user opens or
+authorizes that connection. A board discussion cannot wake a Dot or launch
+T3. The existing worker routing remains separately controlled.
+
+For hosted OAuth only, existing grants retain their original capabilities.
+Configure and request `workboard:conversation.read` in addition to
+`workboard:read` for conversation/event reads. Request
+`workboard:conversation.write` only alongside both that read scope and
+`workboard:request`; current Agent/Owner human permission and per-call
+confirmation are still necessary. The host must explicitly reauthorize and
+the user must consent. Local scoped bearer adapters use their existing
+role and explicit local write opt-in; they do not have OAuth grant scopes.

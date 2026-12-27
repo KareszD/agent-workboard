@@ -16,7 +16,7 @@ from . import mcp
 from .auth import Auth, AuthError
 from .domain import BoardError
 from .mcp_http import HttpServer, accepted, decoded_name
-from .oauth_grants import GrantStore, Client, Principal, OAuthError, READ, WRITE
+from .oauth_grants import GrantStore, Client, Principal, OAuthError, READ, WRITE, CONVERSATION_READ, CONVERSATION_WRITE
 
 
 def startup(server, address, db):
@@ -361,10 +361,18 @@ class Hosted:
                 return self.response(h,202)
         # A step-up challenge is appropriate only for a valid request, not
         # an unauthenticated notification or unconfirmed write.
-        if (method=="tools/call" and "id" in msg and isinstance(params,dict)
-                and params.get("name") in {t["name"] for t in mcp.WRITE}
-                and WRITE not in grant["scope"]):
-            return self.challenge(h,READ+" "+WRITE,error="insufficient_scope")
+        if method=="tools/call" and "id" in msg and isinstance(params,dict):
+            name=params.get("name")
+            if name in ("workboard_list_messages","workboard_get_message","workboard_event_feed"):
+                needed={READ,CONVERSATION_READ}
+            elif name=="workboard_post_discussion":
+                needed={READ,WRITE,CONVERSATION_READ,CONVERSATION_WRITE}
+            elif isinstance(name,str) and name in {t["name"] for t in mcp.WRITE}:
+                needed={READ,WRITE}
+            else:
+                needed=set()
+            if not needed <= grant["scope"]:
+                return self.challenge(h," ".join(sorted(needed|grant["scope"])),error="insufficient_scope")
         result=dispatcher.dispatch(msg)
         if result is None:
             return self.response(h,202)
@@ -388,6 +396,17 @@ class HostedBridge(mcp.Bridge):
         # operations. Domain also revalidates the actual human credential.
         return {**self.actual,"role":"agent" if self.allow_write else "viewer"}
 
+    def available(self,identity):
+        items=super().available(identity)
+        # Existing grants with the original scopes retain their original
+        # exact catalog. Collaboration requires independently consented scope.
+        if CONVERSATION_READ not in self.grant["scope"]:
+            items=[t for t in items if t["name"] not in
+                   ("workboard_list_messages","workboard_get_message","workboard_event_feed")]
+        if CONVERSATION_WRITE not in self.grant["scope"]:
+            items=[t for t in items if t["name"]!="workboard_post_discussion"]
+        return items
+
     def call(self,name,args):
         if name=="workboard_context":
             mcp.validate(args,mcp.ALL[name]["inputSchema"])
@@ -395,8 +414,25 @@ class HostedBridge(mcp.Bridge):
                     "filters_not_applied":bool(args),"reason":"Hosted connector exposes project overview, not worker lease context."}
         return super().call(name,args)
 
+    def discussion_key(self,request_id):
+        # Stable across OAuth reauthorization and credential replacement;
+        # another client, member or project cannot share the same receipt.
+        return "mcp."+hashlib.sha256(mcp.compact_json(
+            ["hosted",self.grant["client_id"],self.actual["member_id"],self.project,request_id]).encode()).hexdigest()
+
     def req(self,method,suffix,body=None,params=None,request_id=None):
-        if method=="GET" and (suffix in ("/stats","/tasks") or re.fullmatch(r"/tasks/T-[1-9][0-9]{0,11}",suffix)):
+        chat_read=method=="GET" and (suffix=="/events/feed" or
+            re.fullmatch(r"/tasks/T-[1-9][0-9]{0,11}/messages(?:/msg_[a-f0-9]{32})?",suffix))
+        chat_write=method=="POST" and re.fullmatch(r"/tasks/T-[1-9][0-9]{0,11}/messages",suffix)
+        if chat_read and CONVERSATION_READ in self.grant["scope"]:
+            pass
+        elif chat_write and self.allow_write and request_id and {CONVERSATION_READ,CONVERSATION_WRITE} <= self.grant["scope"]:
+            # The only hosted collaboration mutation is an inert discussion.
+            if (not isinstance(body,dict) or set(body)!={"type","body","message_key"}
+                    or body["type"]!="discussion" or
+                    body["message_key"]!=self.discussion_key(request_id.removeprefix("mcp:"))):
+                raise mcp.ToolFailure("Hosted conversation is discussion-only.")
+        elif method=="GET" and (suffix in ("/stats","/tasks") or re.fullmatch(r"/tasks/T-[1-9][0-9]{0,11}",suffix)):
             pass
         elif (method=="POST" and self.allow_write and request_id and
               (suffix=="/tasks" or re.fullmatch(r"/tasks/T-[1-9][0-9]{0,11}/comments",suffix))):
@@ -413,10 +449,21 @@ class HostedBridge(mcp.Bridge):
         fence_principal="oauth-member:"+self.actual["member_id"]+":"+self.project
         try:
             self.h.server.update.assert_admission(method,parts)
+            if chat_read:
+                # The collaboration GET/feed routes are independently query-only
+                # with current member/scope revalidation and no reaping/presence.
+                return self.h.server.board.dispatch("GET",self.project,parts[2:],query,{},self.actual)
             if method=="GET":
                 return self.h.server.board.hosted_snapshot(self.project,parts[2:],query,self.actual)
             if query:
                 raise AuthError(400,"Hosted requests do not accept mutation query arguments")
+            if chat_write:
+                # The existing same-transaction message_key receipt is stronger
+                # than a separate generic fence. Preserve atomic event+message.
+                result=self.h.server.board.dispatch("POST",self.project,parts[2:],{},body,self.actual)
+                if result.get("replayed") is False:
+                    self.h.server.signal_agent_change()
+                return result
             if method=="POST":
                 key="oauth:"+hashlib.sha256(mcp.compact_json([self.grant["client_id"],self.actual["member_id"],self.actual["project"],request_id]).encode()).hexdigest()
                 fingerprint=hashlib.sha256(json.dumps([method,parts,query,body],sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()

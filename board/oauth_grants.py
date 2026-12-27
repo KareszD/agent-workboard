@@ -19,7 +19,9 @@ from .secret_guard import BOARD_CREDENTIAL
 
 READ = "workboard:read"
 WRITE = "workboard:request"
-SCOPES = frozenset((READ, WRITE))
+CONVERSATION_READ = "workboard:conversation.read"
+CONVERSATION_WRITE = "workboard:conversation.write"
+SCOPES = frozenset((READ, WRITE, CONVERSATION_READ, CONVERSATION_WRITE))
 UV = re.compile(r"[A-Za-z0-9._~-]{43,128}\Z")
 CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 KEY = re.compile(r"[A-Za-z0-9_-]{43}\Z")
@@ -82,7 +84,7 @@ class GrantStore:
         self.resource = HTTPS(resource)
         self.clients = {}
         for c in clients:
-            if not isinstance(c.client_id,str) or not ID.fullmatch(c.client_id) or BOARD_CREDENTIAL.search(c.client_id) or not isinstance(c.label,str) or not c.label or BOARD_CREDENTIAL.search(c.label) or len(c.label) > 100 or not c.scopes <= SCOPES or READ not in c.scopes:
+            if not isinstance(c.client_id,str) or not ID.fullmatch(c.client_id) or BOARD_CREDENTIAL.search(c.client_id) or not isinstance(c.label,str) or not c.label or BOARD_CREDENTIAL.search(c.label) or len(c.label) > 100 or not c.scopes <= SCOPES or READ not in c.scopes or (CONVERSATION_WRITE in c.scopes and not {WRITE, CONVERSATION_READ} <= c.scopes):
                 raise ValueError("invalid preregistered client")
             HTTPS(c.redirect_uri)
             if c.client_id in self.clients:
@@ -154,7 +156,8 @@ class GrantStore:
             raise OAuthError("invalid_scope")
         items = value.split(" ")
         result = frozenset(items)
-        if len(result) != len(items) or READ not in result or not result <= client.scopes:
+        if (len(result) != len(items) or READ not in result or not result <= client.scopes
+                or (CONVERSATION_WRITE in result and not {WRITE, CONVERSATION_READ} <= result)):
             raise OAuthError("invalid_scope")
         return result
 

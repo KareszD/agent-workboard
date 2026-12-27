@@ -95,6 +95,66 @@ class McpTests(unittest.TestCase):
         self.assertEqual(p.stderr, "")
         return [json.loads(line) for line in p.stdout.splitlines()]
 
+    def test_local_conversation_cursor_and_discussion_receipts(self):
+        import sqlite3
+        from contextlib import closing
+        task=self.add()
+        other=self.add("Other confidential fixture","other")
+        other_msg=self.a.request("POST",f"/projects/other/tasks/{other}/messages",
+            {"type":"discussion","body":"PRIVATE OTHER MESSAGE","message_key":"other-fixture-key"})[0]["message"]
+        args={"task_id":task,"body":"Clarify acceptance criteria","confirm":True,"request_id":"discussion-1"}
+        msgs=[call(1,"workboard_post_discussion",args,modern=True),
+              call(2,"workboard_post_discussion",args,modern=True),
+              call(3,"workboard_post_discussion",{**args,"body":"conflict"},modern=True),
+              call(4,"workboard_post_discussion",{**args,"confirm":False},modern=True),
+              call(5,"workboard_post_discussion",{**args,"type":"handoff"},modern=True),
+              call(6,"workboard_post_discussion",{**args,"body":self.agent["token"],"request_id":"secret"},modern=True)]
+        result=self.rpc(self.agent["token"],msgs,write=True)
+        record=payload(result[0])["message"]
+        self.assertFalse(payload(result[0])["replayed"])
+        self.assertTrue(payload(result[1])["replayed"])
+        self.assertEqual(payload(result[1])["message"]["id"],record["id"])
+        self.assertTrue(all(r["result"]["isError"] for r in result[2:]))
+        self.assertFalse(payload(result[0])["agent_woken"])
+        newer=self.a.request("POST",f"/projects/demo/tasks/{task}/messages",
+            {"type":"discussion","body":"Newest page marker","message_key":"page-fixture-key"})[0]["message"]
+        pages=self.rpc(self.viewer["token"],[
+            call(90,"workboard_list_messages",{"task_id":task,"limit":1},modern=True),
+            call(91,"workboard_list_messages",{"task_id":task,"before":newer["cursor"],"limit":1},modern=True),
+            call(92,"workboard_list_messages",{"task_id":task,"after":record["cursor"],"limit":1},modern=True)])
+        self.assertEqual(payload(pages[0])["messages"][0]["id"],newer["id"])
+        self.assertTrue(payload(pages[0])["has_more"])
+        self.assertEqual(payload(pages[1])["messages"][0]["id"],record["id"])
+        self.assertEqual(payload(pages[2])["messages"][0]["id"],newer["id"])
+        # Insert a historical synthetic secret into an existing row only in
+        # this disposable DB, simulating old imported unsafe metadata.
+        historical="awo_"+"A"*43
+        with closing(sqlite3.connect(self.root/"board.sqlite3")) as db:
+            db.execute("UPDATE workboard_task_messages SET body=? WHERE id=?",(historical+" old fixture",record["id"]))
+            db.commit()
+            before="\n".join(db.iterdump())
+        read=[req(7,"tools/list",{"_meta":META}),
+              call(8,"workboard_list_messages",{"task_id":task},modern=True),
+              call(9,"workboard_get_message",{"task_id":task,"message_id":record["id"]},modern=True),
+              call(10,"workboard_event_feed",{"since":0},modern=True),
+              call(11,"workboard_get_message",{"task_id":task,"message_id":other_msg["id"]},modern=True),
+              call(12,"workboard_post_discussion",args,modern=True),
+              call(13,"workboard_event_feed",{"since":0,"timeout":9},modern=True)]
+        result=self.rpc(self.viewer["token"],read,write=True)
+        names={x["name"] for x in result[0]["result"]["tools"]}
+        self.assertIn("workboard_event_feed",names);self.assertNotIn("workboard_post_discussion",names)
+        self.assertEqual(payload(result[1])["messages"][0]["id"],record["id"])
+        self.assertIn("[REDACTED]",payload(result[2])["message"]["body"])
+        self.assertNotIn(historical,json.dumps(result))
+        self.assertNotIn("PRIVATE OTHER MESSAGE",json.dumps(result))
+        feed=payload(result[3])
+        self.assertIn(record["id"],[x.get("message_id") for x in feed["events"]])
+        self.assertEqual(payload(self.rpc(self.viewer["token"],[call(14,"workboard_event_feed",
+            {"since":feed["next_cursor"]},modern=True)])[0])["events"],[])
+        self.assertTrue(all(r["result"]["isError"] for r in result[4:]))
+        with closing(sqlite3.connect(self.root/"board.sqlite3")) as db:
+            self.assertEqual(before,"\n".join(db.iterdump()))
+
     def test_legacy_viewer_scoped_read_only(self):
         task = self.add("Do not disclose fixture token " + self.agent["token"])
         self.add("OTHER PRIVATE MARKER", "other")

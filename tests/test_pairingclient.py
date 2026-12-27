@@ -105,10 +105,15 @@ class PairingClientTests(unittest.TestCase):
 
     def test_mcp_uses_protected_file_without_raw_env_token(self):
         path, value, token, metadata = self.paired()
+        task=self.a.request("POST","/projects/demo/tasks",{"title":"Paired conversation"})[0]["task"]["id"]
+        record=self.a.request("POST",f"/projects/demo/tasks/{task}/messages",
+              {"type":"discussion","body":"Synthetic protected reader","message_key":"paired-fixture-msg"})[0]["message"]
         messages = [
             {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}},
             {"jsonrpc":"2.0","method":"notifications/initialized"},
             {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"workboard_status","arguments":{}}},
+            {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"workboard_list_messages","arguments":{"task_id":task}}},
+            {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"workboard_event_feed","arguments":{"since":0}}},
         ]
         data = "\n".join(json.dumps(m) for m in messages) + "\n"
         p = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "board/mcp.py"),
@@ -121,6 +126,10 @@ class PairingClientTests(unittest.TestCase):
         status = json.loads(replies[1]["result"]["content"][0]["text"])
         self.assertEqual(status["project"], "demo")
         self.assertEqual(status["credential_kind"], "runner")
+        conversation=json.loads(replies[2]["result"]["content"][0]["text"])
+        self.assertEqual(conversation["messages"][0]["id"],record["id"])
+        feed=json.loads(replies[3]["result"]["content"][0]["text"])
+        self.assertIn(record["id"],[e.get("message_id") for e in feed["events"]])
 
     def test_preexisting_output_does_not_consume_code(self):
         code = self.code()

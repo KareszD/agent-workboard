@@ -14,8 +14,8 @@ The adapter accepts no environment-wide token, no query-string secrets, no
 cookies, no administrator token and no request-selected project or upstream
 URL. The upstream REST service must be a trusted Workboard endpoint.
 An operator may start a separate adapter with `--allow-write`; only then can
-a scoped agent/owner create tasks or post comments, for each call with
-explicit confirmation and a stable request ID. The HTTP variant intentionally
+a scoped agent/owner create tasks, post comments or inert discussions, for each call with
+explicit confirmation and a stable request ID. Task conversation and compact event cursor reads are bounded and non-waiting. The HTTP variant intentionally
 offers no claim, exact local lease tools, machine access, or agent launch.
 
 Compatible MCP request modes:

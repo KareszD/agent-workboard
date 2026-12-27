@@ -85,7 +85,7 @@ class BrowserHosted(unittest.TestCase):
         env=patch.dict(os.environ,{"BOARD_MCP_HOSTED":"on","BOARD_BROWSER_ORIGIN":origin,
              "BOARD_MCP_PUBLIC_ORIGIN":origin,"BOARD_MCP_PUBLIC_PREFIX":PREFIX,"BOARD_MCP_PROJECT":"fixture",
              "BOARD_MCP_CLIENTS_JSON":json.dumps([{"client_id":"fixture","redirect_uri":redirect,
-             "label":"Synthetic Browser Client","scopes":["workboard:read"]}]),"BOARD_UPDATE_CHECKS":"off"})
+             "label":"Synthetic Browser Client","scopes":["workboard:read","workboard:conversation.read"]}]),"BOARD_UPDATE_CHECKS":"off"})
         env.start();self.addCleanup(env.stop)
         board=WorkboardServer(("127.0.0.1",0),root/"board.sqlite",ROOT/"web")
         self.start(board);proxy.stock_port=board.server_port;self.start(proxy)
@@ -109,7 +109,7 @@ class BrowserHosted(unittest.TestCase):
         verifier=secrets.token_urlsafe(32)
         state=secrets.token_urlsafe(24)
         params={"response_type":"code","client_id":"fixture","redirect_uri":redirect,"resource":resource,
-                "scope":"workboard:read","state":state,
+                "scope":"workboard:read workboard:conversation.read","state":state,
                 "code_challenge":base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode(),
                 "code_challenge_method":"S256"}
         browser.call("Page.navigate",{"url":origin+PREFIX+"/api/v1/oauth/authorize?"+urlencode(params)})
@@ -117,6 +117,7 @@ class BrowserHosted(unittest.TestCase):
         self.assertTrue(browser.js("document.querySelector('#client').textContent==='Synthetic Browser Client'"))
         self.assertEqual(browser.js("document.querySelector('#resource').textContent"),resource)
         self.assertEqual(browser.js("document.querySelector('#project').textContent"),"fixture")
+        self.assertTrue(browser.js("document.querySelector('#scopes').textContent.includes('Read task conversations and compact project event pointers')"))
         self.assertFalse(browser.js("location.search.length>0 || document.body.innerText.includes("+json.dumps(member["token"])+")"))
         browser.js("document.querySelector('#approve').click()")
         browser.wait_js("location.pathname==='/fixture-callback'","synthetic callback")
@@ -132,9 +133,9 @@ class BrowserHosted(unittest.TestCase):
                  {"Content-Type":"application/x-www-form-urlencoded"})
         self.assertEqual(status,200)
         token=result["access_token"]
-        msg=json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"workboard_status","_meta":META}})
+        msg=json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"workboard_event_feed","arguments":{"since":0},"_meta":META}})
         headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","Accept":"application/json,text/event-stream",
-                 "MCP-Protocol-Version":"2026-07-28","Mcp-Method":"tools/call","Mcp-Name":"workboard_status"}
+                 "MCP-Protocol-Version":"2026-07-28","Mcp-Method":"tools/call","Mcp-Name":"workboard_event_feed"}
         self.assertEqual(request("/api/v1/mcp",msg,headers)[0],200)
         browser.call("Page.navigate",{"url":origin+PREFIX+"/api/v1/oauth/connections"})
         browser.wait_js("document.querySelector('#grants').innerText.includes(' - Access token issued - Grant until ')&&document.querySelector('#grants button')!==null","issued access token grant")

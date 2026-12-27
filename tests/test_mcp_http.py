@@ -69,6 +69,24 @@ class HttpTests(unittest.TestCase):
         finally:
             c.close()
 
+    def test_http_conversation_scope_and_disabled_writes(self):
+        task=self.a.request("POST","/projects/demo/tasks",{"title":"HTTP dialogue fixture"})[0]["task"]["id"]
+        args={"task_id":task,"body":"HTTP discussion","confirm":True,"request_id":"http-discussion"}
+        msg=call(1,"workboard_post_discussion",args,modern=True)
+        token=self.agent["token"]
+        self.http.allow_write=False
+        self.assertTrue(self.rpc(msg,credential=token)[2]["result"]["isError"])
+        self.http.allow_write=True
+        first=payload(self.rpc(msg,credential=token)[2])
+        self.assertFalse(first["replayed"])
+        self.assertTrue(payload(self.rpc(msg,credential=token)[2])["replayed"])
+        viewer=self.viewer["token"]
+        out=payload(self.rpc(call(2,"workboard_list_messages",{"task_id":task},modern=True),credential=viewer)[2])
+        self.assertEqual(out["messages"][0]["id"],first["message"]["id"])
+        self.assertEqual(self.rpc(call(2,"workboard_list_messages",{"task_id":task},modern=True),credential=self.other["token"])[0],403)
+        self.a.request("DELETE","/tokens/"+self.agent["id"])
+        self.assertEqual(self.rpc(msg,credential=token)[0],401)
+
     def test_modern_project_scope_and_per_request_auth(self):
         token = self.viewer["token"]
         msg = req(1,"server/discover",{"_meta":META})

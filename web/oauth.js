@@ -39,7 +39,12 @@
       const details=await api("oauth/begin",args);
       consentId=details.consent_id;
       for (const k of ["client","project","resource"]) $(k).textContent=details[k];
-      $("scopes").textContent=details.scopes.map(s=>s==="workboard:read"?"Read project cards and status":"Create task requests and comments (explicit confirmation required)").join("; ");
+      const labels={"workboard:read":"Read project cards and status",
+                    "workboard:request":"Create task requests and comments (explicit confirmation required)",
+                    "workboard:conversation.read":"Read task conversations and compact project event pointers",
+                    "workboard:conversation.write":"Post inert task discussion records (explicit confirmation required; no handoffs, mentions or wake)"};
+      if(details.scopes.some(s=>!Object.hasOwn(labels,s)))throw Error("unsupported scope");
+      $("scopes").textContent=details.scopes.map(s=>labels[s]).join("; ");
       $("login").hidden=true; $("consent").hidden=false;
       msg("Review this connection request.");
     } catch (e) {

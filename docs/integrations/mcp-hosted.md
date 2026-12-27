@@ -56,9 +56,24 @@ registered callback with state/issuer and access_denied. The board credential
 never enters the callback, OAuth code, OAuth token or remote MCP session.
 
 Tool authorization is enforced independently of the visible consent labels.
-Read scope exposes status, list/get cards, integration availability and
-project overview; no active worker leases. Write scope adds only create
-ready task and post comment, and only for agent/owner human members.
+The original scopes are unchanged: `workboard:read` exposes status,
+list/get cards, integration availability and project overview, without
+active worker leases; `workboard:request` adds ready task creation and
+comments for agent/owner human members.
+
+Two independent opt-in scopes extend hosted collaboration:
+- `workboard:conversation.read` adds task conversation pages, a specific
+  message and compact project event pointers. It requires `workboard:read`.
+- `workboard:conversation.write` adds **only** inert discussion posting.
+  It requires both `workboard:request` and `workboard:conversation.read`,
+  plus current agent/owner membership.
+
+The registered client must explicitly allow the new scopes and the human
+member must approve a new authorization grant. Existing grants never gain
+these tools on an upgrade, and ordinary read/request grants keep their
+catalog. A direct ungranted tool call returns an insufficient-scope
+challenge; the connector must separately obtain consent, never silently
+reauthorize.
 Write tools require confirm=true and a stable request ID, and still call
 the existing scoped domain authorization and replay fence using the actual
 human's identity. Request attribution is the member, never a shared
@@ -172,3 +187,14 @@ OAuth access tokens (`awo_`), authorization codes (`awc_`) and consent transacti
 Hosted inspections use a query-only project snapshot: expired leases are projected as ready without reaping or recording worker presence. Explicit task requests and comments use request-only transactions, preserving the actual member requester and recording only their intended change; they cannot claim, renew, approve, alter routing, or mutate someone else's lease. Existing ordinary REST behavior is unchanged.
 
 The connection-grant page distinguishes revoked, original credential/client no longer authorized, waiting for code exchange, access token issued, and no current access token. These are server-verified grant/access expiry states, not proof the external connector is running or connected.
+
+Task conversation and compact event MCP reads use the existing query-only
+project collaboration snapshots, with current scoped membership checked,
+no worker presence or lease reaping. Discussion writes, with the separate consented conversation-write scope, use the existing
+atomic message+event receipt, not a second generic replay row. The key
+namespace binds the host's registered client, durable human member,
+project and caller request ID, surviving reauthorization/credential
+replacement while distinguishing separate clients. No hosted handoff,
+mentions, approval, decision, workflow start, claim, subscription,
+event wait, external notification or wake is exposed. See [MCP tools](mcp.md)
+for bounded cursor and projection details.

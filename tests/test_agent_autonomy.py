@@ -66,8 +66,8 @@ class AgentAutonomyTest(unittest.TestCase):
         self.controls = self.root / "control"
         self.controls.mkdir()
         self.put("managed.json", {"schema": 1, "instance_id": "test-instance"})
-        self.heartbeat = _FixtureHeartbeat(self.controls / "heartbeat.json")
-        self.addCleanup(self.heartbeat.stop)
+        self.fixture_supervisor = _FixtureHeartbeat(self.controls / "heartbeat.json")
+        self.addCleanup(self.fixture_supervisor.stop)
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("BOARD_")}
         env["BOARD_MANAGED_DIR"] = str(self.controls)
         with patch.dict(os.environ, env, clear=True):
@@ -161,7 +161,7 @@ class AgentAutonomyTest(unittest.TestCase):
         # A one-shot synthetic heartbeat used to orphan the listener here,
         # turning the next real HTTP GET into a queued socket timeout.
         time.sleep(HEARTBEAT_TIMEOUT + 0.5)
-        self.assertTrue(self.heartbeat.thread.is_alive())
+        self.assertTrue(self.fixture_supervisor.thread.is_alive())
         self.assertTrue(self.server.update.heartbeat_valid())
         self.assertTrue(self.thread.is_alive())
         self.assertEqual(task, self.ok("GET", P + "/tasks/" + task, self.admin)["task"]["id"])

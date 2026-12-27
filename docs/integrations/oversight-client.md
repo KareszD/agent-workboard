@@ -70,7 +70,7 @@ Recommendations are advisory: dependency/path/workflow gates and current
 lease state still apply at admission. A new review, limit change, heartbeat
 or claim may invalidate the snapshot. No automatic dispatch code exists.
 
-## Mobile-first supervisor UI contract (implementation staged separately)
+## Mobile-first supervisor UI contract (implemented candidate)
 
 - Use a project-scoped Oversight tab in existing project settings/board
   navigation. At 360-430px show compact stacked cards; no horizontal
@@ -115,8 +115,8 @@ or claim may invalidate the snapshot. No automatic dispatch code exists.
   are conveyed with words not color alone. Escape/close retains section and
   focus; all mutations require matching scope and applicable roles. Use
   existing authenticated browser session/CSRF, reject stale writes when
-  role or digest changes. Actual integrated browser/mobile/auth tests
-  remain required; this is a contract, not implemented screens.
+  role or digest changes. Actual integrated browser/mobile/auth acceptance follows this contract;
+  see [Oversight workspace](../oversight-ui.md) and the [feature acceptance](../v0.5-acceptance.md).
 
 ## Merge gates
 

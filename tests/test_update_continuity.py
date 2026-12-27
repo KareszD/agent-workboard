@@ -405,7 +405,7 @@ class ManagedUpdateContinuityTests(unittest.TestCase):
         from scripts.build_release import build
         from scripts.supervisor import Supervisor, UpdateError
 
-        old_version = "0.4.0"
+        old_version = "0.4.1"
         new_version = (ROOT / "VERSION").read_text(encoding="ascii").strip()  # synthetic upgrade using this checkout
         with tempfile.TemporaryDirectory(prefix="workboard-update-continuity-") as tmp:
             root = Path(tmp)

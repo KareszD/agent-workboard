@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.5.0
+
+- Supervisor command center for stale/quiet leases, blocked work, independent
+  review gates and repeated rework or expiry. Responsive desktop/mobile views,
+  owner pause/resume of new admission, and scoped in-app unread event cursor
+  with explicit mark seen. No external push notification or automatic revoke.
+- Scoped runner capability profiles and task resource constraints, bounded
+  matching with existing owner approval, private sharing, route, workflow and
+  lease gates. Lowest compatible self-reported model tier and conservative
+  higher-tier advice are ordinal recommendations, not pricing, provider
+  entitlement or automatic execution.
+- Project and stable-member admission policies for concurrency and current UTC
+  reported tokens/cost. Declared active estimates count conservatively in
+  addition to measured reports. Historical human credential caps survive
+  adoption, rotation and pairing; owner-only explicit clearing. Unknown cost
+  and provider quota remain unknown. Existing leases can finish and report.
+- Exact fenced incremental usage and typed self-reported test/commit/PR/artifact
+  evidence; immutable versioned project knowledge packs; scoped CLI inspection
+  and reporting. Credential-shaped metadata and copied current lease receipts
+  are rejected without leaking values; historical visible imports are
+  redacted without rewriting audit rows.
+- Optional operator-configured GitHub-compatible signed delivery endpoint,
+  exact repository/commit and optional PR linkage, replay-safe normalized
+  event records, current-secret verification after bounded body reads.
+  Disabled without local configuration; signed origin is separate from
+  self-reported evidence and is not an independent provider API verification.
+- Bounded task conversation reads, compact event feed and explicitly confirmed
+  discussion posts through local MCP. Hosted OAuth requires additional explicit
+  conversation.read/write scopes; old grants retain their original catalog,
+  and malformed/unconfirmed writes cannot request scope step-up. No remote
+  claim, handoff, provider launch or cloud Dot wake.
+- Additive eight-table oversight/Git migration; preserve existing member,
+  workflow, chat, runner, session, credential, lease and review data. New
+  policy/profile/evidence/knowledge/Git records are empty by default. Hosted
+  OAuth and signed Git integrations remain off until separately configured.
+
 ## 0.4.1
 
 - Optional loopback HTTP MCP and opt-in hosted OAuth/MCP routes, with exact

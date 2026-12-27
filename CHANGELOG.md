@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1
+
+- Stabilize the signed-webhook partial-body and total-deadline security fixture
+  on Windows: observe real reads, stop sending before intentional socket
+  closure, and verify decreasing remaining timeout and fail-closed behavior.
+  No runtime behavior, schema, security policy or integration activation
+  changes from 0.5.0.
+
 ## 0.5.0
 
 - Supervisor command center for stale/quiet leases, blocked work, independent

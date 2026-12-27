@@ -6,6 +6,7 @@ import hmac
 import http.client
 import json
 import os
+import queue
 import sqlite3
 import threading
 import time
@@ -121,7 +122,7 @@ class GitDeliveryTest(unittest.TestCase):
         self.assertEqual("ok",self.ok("GET","/health",None)["status"])
         self.assertEqual(1,len(self.ok("GET",G,self.viewer)["events"]))
 
-    def partial(self,raw,secret=SECRET,headers=()):
+    def partial(self,raw,secret=SECRET,headers=(),initial=b""):
         conn=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=5)
         conn.putrequest("POST","/api/v1"+W)
         conn.putheader("Content-Type","application/json")
@@ -131,7 +132,7 @@ class GitDeliveryTest(unittest.TestCase):
         conn.putheader("X-GitHub-Event","workflow_run")
         for name,value in headers:
             conn.putheader(name,value)
-        conn.endheaders()
+        conn.endheaders(initial)
         return conn
 
     def test_partial_body_old_secret_invalid_after_rotation_or_removal(self):
@@ -168,14 +169,50 @@ class GitDeliveryTest(unittest.TestCase):
         self.configure()
         raw=json.dumps(self.workflow()).encode()
         before=self.server.agent_generation
-        with patch("board.http.WEBHOOK_BODY_DEADLINE",0.30):
+        # First prove an incomplete body times out without a late socket write.
+        # Windows can abort an unread socket if the client trickles after the
+        # server has intentionally closed it.
+        with patch("board.http.WEBHOOK_BODY_DEADLINE",0.50):
+            conn=self.partial(raw,initial=raw[:1])
+            try:
+                self.assertEqual(408,conn.getresponse().status)
+            finally:conn.close()
+        # Real trickle reads, synchronized with the actual handler. Observe the
+        # timeout used for each real read1 without replacing the read/clock.
+        # The remaining timeout must shrink, not restart on every byte.
+        from board.http import Handler
+        reads=queue.Queue()
+        original=Handler.receive_github_webhook
+        class ReadObserver:
+            def __init__(self,stream,connection):
+                self.stream=stream
+                self.connection=connection
+            def __getattr__(self,name):
+                return getattr(self.stream,name)
+            def read1(self,*args,**kwargs):
+                reads.put((time.monotonic(),self.connection.gettimeout()))
+                return self.stream.read1(*args,**kwargs)
+        def observed(handler,*args):
+            stream=handler.rfile
+            handler.rfile=ReadObserver(stream,handler.connection)
+            try:return original(handler,*args)
+            finally:handler.rfile=stream
+        deadline=2.0
+        with patch("board.http.WEBHOOK_BODY_DEADLINE",deadline),patch.object(Handler,"receive_github_webhook",observed):
             conn=self.partial(raw)
             try:
-                for i in range(5):
-                    try: conn.send(raw[i:i+1])
-                    except OSError: break
-                    time.sleep(.075)
+                first_at,remaining=reads.get(timeout=3)
+                for i in range(2):
+                    time.sleep(.20)
+                    # Ensure every write is comfortably inside the real
+                    # deadline; never race the deliberately closed socket.
+                    self.assertLess(time.monotonic()-first_at,deadline-.50)
+                    conn.send(raw[i:i+1])
+                    _,next_remaining=reads.get(timeout=3)
+                    self.assertLess(next_remaining,remaining-.10)
+                    remaining=next_remaining
                 self.assertEqual(408,conn.getresponse().status)
+                self.assertLess(time.monotonic()-first_at,deadline+1.0)
             finally:conn.close()
         self.assertEqual(before,self.server.agent_generation)
         held=[]

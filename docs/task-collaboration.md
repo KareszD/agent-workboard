@@ -61,8 +61,12 @@ Under /api/v1/projects/{project}:
 Messages use stable client-generated message_key (8–96 safe ASCII characters).
 A digest of normalized content and key is unique per project/actor; mapped
 human actors are scoped to their stable member id, so rotating their human
-credential does not accidentally duplicate a posted record. Legacy and paired
-execution actors are scoped to exact credential id. Reusing the same key with
+credential does not accidentally duplicate a posted record. Explicit adoption
+of an originally legacy human credential reconciles the historical key scope
+as well, including after revocation; distinct members and paired children
+remain separate. Public views resolve adopted historical author/mention/target
+identifiers to the stable human member ID without modifying the stored audit
+or normalized request digest. Reusing the same key with
 exact normalized content returns the historical message, replayed=true, with no
 extra event. A different body/type/task/proof under the same key returns 409.
 No generic request-fence tombstone is created for message posts: this receipt

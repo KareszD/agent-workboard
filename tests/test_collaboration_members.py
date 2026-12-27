@@ -36,6 +36,48 @@ class MemberCollaborationTest(unittest.TestCase):
     def body(self,key,**kw):
         return {"message_key":key,"type":"discussion","body":"Synthetic member chat",**kw}
 
+    def test_legacy_adoption_replays_and_projects_public_author_targets(self):
+        old=self.agent_a
+        task=self.ok("POST",P+"/tasks",self.admin,{"title":"Legacy chat audit"})["task"]["id"]
+        path=P+f"/tasks/{task}/messages"
+        data=self.body("legacy-chat-key")
+        first=self.ok("POST",path,old["token"],data)["message"]
+        self.assertEqual(old["id"],first["author"]["id"])
+        receipt=self.ok("POST",P+f"/tasks/{task}/claim",self.b,{})["lease_id"]
+        handoff=self.ok("POST",path,self.b,self.body("legacy-target-handoff",type="handoff",body="",
+                       lease_id=receipt,mentions=[old["id"]],data={"progress":"Done","next_action":"Review","target":old["id"]}))["message"]
+        member=self.ok("POST","/account/profile",old["token"],{"name":"Adopted chat human"})["member"]
+        new=self.ok("POST",P+"/members/"+member["id"]+"/credentials",self.admin,{})["credential"]
+        self.ok("DELETE",P+"/credentials/"+old["id"],self.admin,{})
+        replay=self.ok("POST",path,new["token"],data)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(first["id"],replay["message"]["id"])
+        self.assertEqual(first["cursor"],replay["message"]["cursor"])
+        self.assertEqual(member["id"],replay["message"]["author"]["id"])
+        self.assertEqual("human",replay["message"]["author"]["credential_kind"])
+        self.assertEqual(409,self.call("POST",path,new["token"],{**data,"body":"Changed"})[0])
+        for reader in (self.viewer,new["token"]):
+            page=self.ok("GET",path,reader)
+            self.assertEqual(2,len(page["messages"]))
+            self.assertNotIn(old["id"],json.dumps(page))
+            target=self.ok("GET",path+"/"+handoff["id"],reader)["message"]
+            self.assertEqual([member["id"]],target["mentions"])
+            self.assertEqual(member["id"],target["data"]["target"])
+            self.assertNotIn(old["id"],json.dumps(target))
+        # Another human using the same local key must get their own message.
+        _,other=self.member("Different chat human")
+        separate=self.ok("POST",path,other["token"],data)
+        self.assertFalse(separate["replayed"])
+        self.assertNotEqual(first["id"],separate["message"]["id"])
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.db)) as c:
+            row=c.execute("SELECT author_id,author_actor_id FROM workboard_task_messages WHERE id=?",(first["id"],)).fetchone()
+            self.assertEqual((old["id"],old["id"]),row)
+            stored=c.execute("SELECT mentions,data FROM workboard_task_messages WHERE id=?",(handoff["id"],)).fetchone()
+            self.assertEqual([old["id"]],json.loads(stored[0]))
+            self.assertEqual(old["id"],json.loads(stored[1])["target"])
+
     def test_exact_member_runner_author_mentions_rotation_and_revocation(self):
         profile=self.ok("POST","/account/profile",self.admin,{"name":"Synthetic Administrator"})
         admin_member=profile["member"]["id"]

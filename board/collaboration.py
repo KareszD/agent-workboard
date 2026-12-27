@@ -347,12 +347,36 @@ def _message(c,project,task_id,mid):
     return row
 
 
-def message_view(row):
+def adopted_human(c,aid):
+    if not isinstance(aid,str) or not TOKEN_ID.fullmatch(aid) or not table_exists(c,"auth_credential_grants"):
+        return None
+    # Durable historical identity only: revoked human grants still identify
+    # the author. Never turn a paired execution credential into a human.
+    return c.execute("""SELECT g.member_id,m.name FROM auth_credential_grants g
+                        JOIN auth_members m ON m.id=g.member_id WHERE g.token_id=? AND g.kind='human'""",(aid,)).fetchone()
+
+
+def message_view(c,row):
+    mentions=_decode(row["mentions"],[])
+    data=_decode(row["data"],{})
+    author={"id":row["author_actor_id"],"member_id":row["author_member_id"],
+            "role":row["author_role"],"credential_kind":row["author_kind"],"label":row["author_label"]}
+    # Preserve immutable stored audit and exact request digest. Public views
+    # reconcile old legacy ids once a durable human grant exists.
+    human=adopted_human(c,row["author_id"]) if author["credential_kind"]=="legacy" else None
+    if human is not None:
+        author.update(id=human["member_id"],member_id=human["member_id"],credential_kind="human",
+                      label=label(human["name"],"Member"))
+    def public_target(aid):
+        human=adopted_human(c,aid)
+        return human["member_id"] if human is not None else aid
+    mentions=[public_target(aid) for aid in mentions]
+    if row["message_type"]=="handoff" and "target" in data:
+        data["target"]=public_target(data["target"])
     return {"id":row["id"],"task_id":row["task_id"],"cursor":row["event_id"],"type":row["message_type"],
-            "body":row["body"],"mentions":_decode(row["mentions"],[]),"data":_decode(row["data"],{}),
-            "workflow":_decode(row["workflow"],None),"created_at":row["created_at"],
-            "author":{"id":row["author_actor_id"],"member_id":row["author_member_id"],
-                      "role":row["author_role"],"credential_kind":row["author_kind"],"label":row["author_label"]}}
+            "body":row["body"],"mentions":mentions,"data":data,
+            "workflow":_decode(row["workflow"],None),"created_at":row["created_at"],"author":author}
+
 
 
 def _workflow_reference(c,project,task_id):
@@ -380,14 +404,26 @@ def post_message(board,c,project,task_id,body,principal,now):
     scope="member:"+author["member_id"] if author["credential_kind"]=="human" and author["member_id"] else "credential:"+author["id"]
     key_digest=hashlib.sha256(key.encode("ascii")).hexdigest()
     request_digest=digest([task_id,kind,text,mentions,data,proof])
-    old=c.execute("""SELECT * FROM workboard_task_messages WHERE project_id=? AND request_scope=? AND key_digest=?""",
-                  (project,scope,key_digest)).fetchone()
+    # Explicit adoption links the original legacy human credential to the
+    # member forever, including after token revocation. Accept exact retries
+    # across that alias only; never combine paired child credentials.
+    if author["credential_kind"]=="human" and author["member_id"] and table_exists(c,"auth_credential_grants"):
+        old_rows=c.execute("""SELECT * FROM workboard_task_messages WHERE project_id=? AND key_digest=?
+                   AND (request_scope=? OR request_scope IN (SELECT 'credential:'||token_id
+                         FROM auth_credential_grants WHERE member_id=? AND kind='human')) LIMIT 2""",
+                   (project,key_digest,scope,author["member_id"])).fetchall()
+    else:
+        old_rows=c.execute("""SELECT * FROM workboard_task_messages WHERE project_id=? AND request_scope=? AND key_digest=?""",
+                           (project,scope,key_digest)).fetchall()
+    if len(old_rows)>1:
+        raise BoardError(409,"message_key has conflicting historical identity receipts")
+    old=old_rows[0] if old_rows else None
     if old is not None:
         if not secrets.compare_digest(old["request_digest"],request_digest):
             raise BoardError(409,"message_key already used with a different message")
         # Historical exact replay is not a new handoff, lease mutation or event.
         # Sender auth and project/role are rechecked before this path.
-        return {"message":message_view(old),"replayed":True}
+        return {"message":message_view(c,old),"replayed":True}
     targets=list(mentions)
     if kind=="handoff" and data.get("target"):
         targets.append(data["target"])
@@ -420,7 +456,7 @@ def post_message(board,c,project,task_id,body,principal,now):
               (project,task_id,mid,event,author["id"],public_actor_id(c,project,author),author["member_id"],author["role"],author["credential_kind"],
                author["label"],kind,text,_json(mentions),_json(data),_json(workflow) if workflow else None,
                scope,key_digest,request_digest,at))
-    return {"message":message_view(_message(c,project,task_id,mid)),"replayed":False}
+    return {"message":message_view(c,_message(c,project,task_id,mid)),"replayed":False}
 
 
 def messages_page(c,project,task_id,query):
@@ -447,7 +483,7 @@ def messages_page(c,project,task_id,query):
         page.reverse()
     latest=c.execute("""SELECT COALESCE(MAX(event_id),0) FROM workboard_task_messages
                          WHERE project_id=? AND task_id=?""",(project,task_id)).fetchone()[0]
-    return {"messages":[message_view(row) for row in page],"latest_cursor":latest,"direction":direction,
+    return {"messages":[message_view(c,row) for row in page],"latest_cursor":latest,"direction":direction,
             "next_after":page[-1]["event_id"] if page else after if direction=="newer" else latest,
             "next_before":page[0]["event_id"] if page else None,"has_more":len(rows)>limit,"limit":limit}
 
@@ -471,7 +507,7 @@ def handle_messages(board,c,project,method,tail,query,body,principal,now):
     if method=="GET":
         if len(tail)==4:
             queries(query,set())
-            return {"message":message_view(_message(c,project,task_id,tail[3]))}
+            return {"message":message_view(c,_message(c,project,task_id,tail[3]))}
         return messages_page(c,project,task_id,query)
     if method=="POST" and len(tail)==3:
         queries(query,set())

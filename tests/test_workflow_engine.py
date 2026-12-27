@@ -340,6 +340,51 @@ class WorkflowEngineTest(unittest.TestCase):
         self.assertTrue(self.ok("GET",P+f"/tasks/{ids2['build']}",different)["task"]["workflow"]["can_approve"])
         self.action(ids2["build"],"approve",different,{"note":"Separate human review"})
 
+    def test_legacy_adoption_preserves_independence_review_and_run_replay(self):
+        old=self.server.auth.create_token("Legacy owner","owner","demo")
+        other=self.ok("POST",P+"/members",self.admin,{"name":"Different human","role":"owner"})["credential"]
+        definition=self.simple("adopted-independence")
+        definition["steps"].insert(1,{"key":"critic","role":"critic","title":"Critic","depends_on":["build"],"independent_from":["build"]})
+        definition["steps"][-1]["depends_on"]=["critic"]
+        self.ok("POST",W+"/templates",self.admin,definition)
+        body={"template_id":"adopted-independence","version":1,"run_key":"legacy-owner-run"}
+        run=self.ok("POST",W+"/runs",old["token"],body)["run"]
+        ids=self.tids(run)
+        receipt=self.action(ids["build"],"claim",old["token"])
+        self.action(ids["build"],"submit",old["token"],{"lease_id":receipt["lease_id"]})
+        profile=self.ok("POST","/account/profile",old["token"],{"name":"Adopted owner"})
+        mid=profile["member"]["id"]
+        replacement=self.ok("POST",P+"/members/"+mid+"/credentials",self.admin,{})["credential"]
+        token=replacement["token"]
+        # Revocation must not erase the durable historical identity link.
+        self.ok("DELETE",P+"/credentials/"+old["id"],self.admin,{})
+        self.assertEqual(401,self.call("GET",W+"/runs/"+run["id"],old["token"])[0])
+        replay=self.ok("POST",W+"/runs",token,body)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(run["id"],replay["run"]["id"])
+        self.assertEqual(409,self.call("POST",W+"/runs",token,{**body,"title":"Different"})[0])
+        meta=self.ok("GET",P+"/tasks/"+ids["build"],token)["task"]["workflow"]
+        self.assertFalse(meta["can_approve"])
+        self.assertFalse(next(x for x in self.get(run["id"],token)["steps"] if x["key"]=="build")["can_approve"])
+        self.assertEqual(403,self.call("POST",P+"/tasks/"+ids["build"]+"/approve",token,
+                         {"expected_attempt":meta["attempt"],"expected_submission_id":meta["submission_id"]})[0])
+        self.action(ids["build"],"approve",other["token"],{"note":"Separate human reviewed"})
+        self.assertEqual(409,self.call("POST",P+"/tasks/"+ids["critic"]+"/claim",token,{})[0])
+        self.assertIsNone(self.ok("POST",P+"/tasks/claim-next",token,{"kind":"workflow_critic"})["task"])
+        self.assertIsNone(self.ok("POST",P+"/agent/claim",token,{"kind":"workflow_critic"},"adopted-critic-denied")["task"])
+        self.assertIsNone(self.context(token,"?kind=workflow_critic")["next_task"])
+        self.complete_step(ids["critic"],self.a,other["token"])
+        self.assertFalse(next(x for x in self.get(run["id"],token)["steps"] if x["key"]=="accept")["can_decide"])
+        self.assertEqual(403,self.decision(run["id"],key="accept",token=token)[0])
+        self.assertEqual(200,self.decision(run["id"],key="accept",token=other["token"])[0])
+        # Identical local key used by a different member is a separate scope.
+        distinct=self.ok("POST",W+"/runs",other["token"],body)
+        self.assertFalse(distinct["replayed"])
+        self.assertNotEqual(run["id"],distinct["run"]["id"])
+        with closing(sqlite3.connect(self.db)) as c:
+            audit=c.execute("SELECT credential_id,member_id FROM workboard_workflow_actors WHERE task_id=? AND action='submitted'",(ids["build"],)).fetchone()
+        self.assertEqual((old["id"],""),audit)
+
     def test_mapped_gate_reviewer_public_member_and_exact_internal_audit(self):
         owner=self.ok("POST",P+"/members",self.admin,{"name":"Human gate reviewer","role":"owner"})
         credential=owner["credential"]

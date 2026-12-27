@@ -310,10 +310,29 @@ def actor_identity(principal):
     return str(principal["id"]),str(principal.get("member_id") or ""),kind
 
 
-def same_actor(actor,principal):
+def has_human_grants(c):
+    return c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_credential_grants'").fetchone() is not None
+
+
+def historical_human_credentials(c, principal):
+    """Immutable adopted/issued human links, including revoked credentials.
+
+    This is identity equivalence for audit and independence only, never a
+    grant of authentication. Auth binds a credential once and revokes rather
+    than reassigns it; paired child runners intentionally remain distinct.
+    """
+    _,member,kind=actor_identity(principal)
+    if not member or kind!="human" or not has_human_grants(c):
+        return set()
+    return {r[0] for r in c.execute("SELECT token_id FROM auth_credential_grants WHERE member_id=? AND kind='human'",(member,))}
+
+
+def same_actor(actor,principal,historical=()):
     credential,member,kind=actor_identity(principal)
     return actor["credential_id"]==credential or bool(
-        member and member==actor["member_id"] and kind==actor["credential_kind"]=="human")
+        member and kind=="human" and (
+            member==actor["member_id"] and actor["credential_kind"]=="human" or
+            not actor["member_id"] and actor["credential_id"] in historical))
 
 
 def record_actor(c,project,task_id,principal,action,at):
@@ -336,12 +355,20 @@ def claim_context(c,project,principal):
     if not rows:
         return {}
     actors=set()
+    historical=set()
     if principal is not None:
         credential,member,kind=actor_identity(principal)
         if member and kind=="human":
             sql="""SELECT DISTINCT task_id FROM workboard_workflow_actors WHERE project_id=?
                    AND (credential_id=? OR (member_id=? AND credential_kind='human'))"""
             params=(project,credential,member)
+            if has_human_grants(c):
+                sql="""SELECT DISTINCT a.task_id FROM workboard_workflow_actors a WHERE a.project_id=?
+                       AND (a.credential_id=? OR (a.member_id=? AND a.credential_kind='human') OR
+                            (a.member_id='' AND EXISTS(SELECT 1 FROM auth_credential_grants g
+                              WHERE g.token_id=a.credential_id AND g.member_id=? AND g.kind='human')))"""
+                params=(project,credential,member,member)
+                historical=historical_human_credentials(c,principal)
         else:
             sql="SELECT DISTINCT task_id FROM workboard_workflow_actors WHERE project_id=? AND credential_id=?"
             params=(project,credential)
@@ -366,7 +393,7 @@ def claim_context(c,project,principal):
         result[s["task_id"]]={"run_id":s["run_id"],"step_key":s["step_key"],"role":s["role"],"attempt":s["attempt"],
                              "independent_task_ids":independent,"held":bool(s["held"]),
                              "submission_id":actor["id"] if actor else None,
-                             "can_approve":bool(reviewable and not same_actor(actor,principal)),
+                             "can_approve":bool(reviewable and not same_actor(actor,principal,historical)),
                              "can_rework":bool(reviewable and s["attempt"]<MAX_ATTEMPT),
                              "common_block":common,"claim_block":reason}
     return result
@@ -406,7 +433,7 @@ def before_task_review(c,project,task_id,action,principal,body):
                       ORDER BY id DESC LIMIT 1""",(project,task_id,step["attempt"])).fetchone()
     if actor is None:
         raise BoardError(409,"No fenced workflow submission for this attempt")
-    if action=="approve" and same_actor(actor,principal):
+    if action=="approve" and same_actor(actor,principal,historical_human_credentials(c,principal)):
         raise BoardError(403,"Cannot approve your own workflow submission")
     attempt=_number(body.get("expected_attempt"),"expected_attempt",1,MAX_ATTEMPT)
     submission=_number(body.get("expected_submission_id"),"expected_submission_id",1,999999999999)
@@ -427,7 +454,8 @@ def gate_actor_conflict(c,project,task_ids,principal):
     marks=",".join("?" for _ in task_ids)
     rows=c.execute(f"""SELECT credential_id,member_id,credential_kind FROM workboard_workflow_actors
                        WHERE project_id=? AND task_id IN ({marks})""",(project,*task_ids))
-    return any(same_actor(a,principal) for a in rows)
+    historical=historical_human_credentials(c,principal)
+    return any(same_actor(a,principal,historical) for a in rows)
 
 
 
@@ -502,8 +530,20 @@ def instantiate(board,c,project,body,principal,now):
     request_scope="member:"+member if member and kind=="human" else "credential:"+actor
     kd=hashlib.sha256(key.encode("ascii")).hexdigest()
     request_digest=digest([template["digest"],title,brief])
-    existing=c.execute("""SELECT * FROM workboard_workflow_runs WHERE project_id=? AND request_scope=?
-                          AND request_key_digest=?""",(project,request_scope,kd)).fetchone()
+    # A legacy creator who explicitly adopts their credential acquires the
+    # same durable human scope for retries. Reconcile aliases in this write
+    # transaction; do not rewrite historical rows or equate child runners.
+    if member and kind=="human" and has_human_grants(c):
+        existing_rows=c.execute("""SELECT * FROM workboard_workflow_runs WHERE project_id=?
+              AND request_key_digest=? AND (request_scope=? OR request_scope IN (
+                SELECT 'credential:'||token_id FROM auth_credential_grants WHERE member_id=? AND kind='human'))
+              LIMIT 2""",(project,kd,request_scope,member)).fetchall()
+    else:
+        existing_rows=c.execute("""SELECT * FROM workboard_workflow_runs WHERE project_id=? AND request_scope=?
+                              AND request_key_digest=?""",(project,request_scope,kd)).fetchall()
+    if len(existing_rows)>1:
+        raise BoardError(409,"run_key has conflicting historical identity receipts")
+    existing=existing_rows[0] if existing_rows else None
     if existing is not None:
         if not secrets.compare_digest(existing["request_digest"],request_digest):
             raise BoardError(409,"run_key already used with a different workflow request")

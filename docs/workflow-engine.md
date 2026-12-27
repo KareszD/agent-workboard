@@ -81,11 +81,19 @@ no changes to presence, expiry, task sequences, event rows or request fences.
 | GET | /templates/{id}/versions | All version numbers/digests/creation times. |
 | POST | /templates | Publish explicit next version, starting at 1. Same exact version+digest returns replayed=true; conflicting content 409. |
 | POST | /preview | template_id, explicit version, optional title/brief. Returns graph + task drafts; never writes/claims/launches. |
-| POST | /runs | Same as preview plus stable run_key. Atomic expansion. Same human member (legacy exact credential)/project/run_key and exact normalized request returns same run even after member token rotation; mismatch 409. Store key digest only. Optional template_digest from preview (recommended) guards against mismatched code/built-in versions. |
+| POST | /runs | Same as preview plus stable run_key. Atomic expansion. Same human member (legacy exact credential)/project/run_key and exact normalized request returns same run even after member token rotation or explicit adoption of the original legacy human credential; mismatch 409. Store key digest only. Optional template_digest from preview (recommended) guards against mismatched code/built-in versions. |
 | GET | /runs?limit=30&offset=0 | Paginated compact run status; no evidence payload. |
 | GET | /runs/{run_id} | Current run steps, task ids, dependency/hold/route/claim state, original/current title/description, attempt and review evidence. |
 | PATCH | /runs/{run_id}/hold | {hold:true,reason:"..."} or false; same state no-op. |
 | POST | /runs/{run_id}/steps/{key}/decision | {decision:"approve",expected_attempt:1,note:"..."} or decision="rework" plus rework_step="upstream-key". |
+
+Historical execution identity is immutable. Explicit adoption and later token
+rotation cannot manufacture an independent reviewer: the durable human grant
+links previously unmapped execution to the same member, even after the
+original credential is revoked. Distinct paired child runner credentials
+remain independent execution identities. Public gate evidence uses the stable
+member ID for a mapped human; the gate audit event preserves the exact
+credential used for the decision.
 
 Example builder payload:
 ```json

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.7
+
+- Make human approval notes optional. Add explicit project completion policies: required review (the compatible default), own active claims, or project-scoped agents may mark tasks Done.
+- Allow owner/admin and opted-in project agents to mark selected tasks Done atomically, respecting active lease receipts, owner holds, dependencies and workflow gates. Owner overrides require an explicit choice.
+- Keep direct Done separate from independent approvals in task history, Overview, Mission and flow metrics. Preserve existing evidence and add only empty policy/audit tables on upgrade.
+
 ## 0.5.6
 
 - Make connecting an agent a one-place, two-step flow. **Agents → Connect an

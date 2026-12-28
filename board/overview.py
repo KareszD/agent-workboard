@@ -44,7 +44,7 @@ KIND_CATEGORY = {
     **dict.fromkeys(("review","critic","test","playtest","qa","workflow_test","workflow_critic"),"review"),
     "research":"research", "documentation":"other", "docs":"other", "other":"other",
 }
-NATIVE = ("submitted","approved","rework_requested","workflow_step_reopened","workflow_gate_approved","workflow_gate_rework","claimed","released","lease_revoked","lease_expired","task_created","task_edited")
+NATIVE = ("submitted","approved","completed_direct","rework_requested","workflow_step_reopened","workflow_gate_approved","workflow_gate_rework","claimed","released","lease_revoked","lease_expired","task_created","task_edited")
 LEGACY = ("task_playtest","task_done","task_rework","run_receipt")
 MAX_ROWS = 250000
 MAX_TASKS = 50000
@@ -161,8 +161,9 @@ def _summary(board,c,project,principal,now,deadline):
     legacy_seen=set()
     pending={}
     approved={}
+    direct={}
     legacy=Counter()
-    flow=[dict(start=_iso(now-21600+i*3600),submitted=0,approved=0,rework=0,legacy_playtest=0,legacy_done=0,legacy_rework=0,gate_approved=0,gate_rework=0)
+    flow=[dict(start=_iso(now-21600+i*3600),submitted=0,approved=0,direct_done=0,rework=0,legacy_playtest=0,legacy_done=0,legacy_rework=0,gate_approved=0,gate_rework=0)
           for i in range(6)]
     invalid_time=0
     event_types=NATIVE+LEGACY
@@ -170,7 +171,7 @@ def _summary(board,c,project,principal,now,deadline):
     def actor_row(a,label):
         if a not in actors:
             actors[a]={"key":actor_key(project,a),"label":oversight.public_value(str(label or "Unknown actor"),receipts)[:120],
-                       "submitted_cards":0,"approved_done":0,"legacy_playtest_cards":0,"active_now":0,
+                       "submitted_cards":0,"approved_done":0,"direct_done":0,"legacy_playtest_cards":0,"active_now":0,
                        "categories":dict.fromkeys(CATEGORIES,0)}
         return actors[a]
     def bucket(at,*fields):
@@ -188,7 +189,7 @@ def _summary(board,c,project,principal,now,deadline):
         except (ValueError,TypeError):d=None
         if not isinstance(d,dict):
             # Impossible for native actions; do not infer a review from invalid metadata.
-            pending.pop(tid,None);approved.pop(tid,None)
+            pending.pop(tid,None);approved.pop(tid,None);direct.pop(tid,None)
             continue
         actor=e["actor_id"]
         if d.get("legacy_import") or typ in LEGACY:
@@ -200,11 +201,12 @@ def _summary(board,c,project,principal,now,deadline):
                     legacy_seen.add((actor,tid))
                     actor_row(actor,e["actor"])["legacy_playtest_cards"]+=1
             if tid:
-                pending.pop(tid,None);approved.pop(tid,None)
+                pending.pop(tid,None);approved.pop(tid,None);direct.pop(tid,None)
             continue
         if not tid:
             continue
         if typ=="submitted" and actor and d.get("review_kind") in ("review","playtest") and d.get("submitted_at")==e["at"]:
+            direct.pop(tid,None)
             pending[tid]=actor
             approved.pop(tid,None)
             if (actor,tid) not in seen:
@@ -218,6 +220,12 @@ def _summary(board,c,project,principal,now,deadline):
             if submitter is not None:
                 approved[tid]=submitter
                 bucket(e["at"],"approved")
+        elif typ=="completed_direct":
+            pending.pop(tid,None);approved.pop(tid,None);direct.pop(tid,None)
+            if actor and d.get("method") in ("owner_marked","agent_claimed","agent_project"):
+                direct[tid]=actor
+                actor_row(actor,e["actor"])
+                bucket(e["at"],"direct_done")
         elif typ=="rework_requested":
             pending.pop(tid,None)
             bucket(e["at"],"rework")
@@ -225,12 +233,15 @@ def _summary(board,c,project,principal,now,deadline):
         elif typ=="workflow_gate_rework":
             bucket(e["at"],"rework","gate_rework")
         elif typ=="workflow_gate_approved":
-            bucket(e["at"],"gate_approved");pending.pop(tid,None);approved.pop(tid,None)
+            bucket(e["at"],"gate_approved");pending.pop(tid,None);approved.pop(tid,None);direct.pop(tid,None)
         elif typ in ("workflow_step_reopened","claimed","released","lease_revoked","lease_expired","task_created","task_edited"):
-            pending.pop(tid,None);approved.pop(tid,None)
+            pending.pop(tid,None);approved.pop(tid,None);direct.pop(tid,None)
     for tid,actor in approved.items():
         if tid in rows and rows[tid]["status"]=="done":
             actors[actor]["approved_done"]+=1
+    for tid,actor in direct.items():
+        if tid in rows and rows[tid]["status"]=="done":
+            actors[actor]["direct_done"]+=1
     active=defaultdict(list)
     stale=defaultdict(list)
     for tid,row in rows.items():
@@ -255,7 +266,7 @@ def _summary(board,c,project,principal,now,deadline):
             workers.append({"key":actor_key(project,a),"label":"Unregistered worker","status":"active" if own else "stale",
                             "active":own[:10],"stale":old[:10],"active_count":len(own),"stale_count":len(old),"last_seen":None})
     workers.sort(key=lambda w:({"active":0,"stale":1,"idle":2,"offline":3}[w["status"]],w["label"],w["key"]))
-    ranked=sorted(actors.values(),key=lambda x:(-x["submitted_cards"],-x["approved_done"],-x["legacy_playtest_cards"],-x["active_now"],x["key"]))
+    ranked=sorted(actors.values(),key=lambda x:(-x["submitted_cards"],-x["approved_done"],-x["direct_done"],-x["legacy_playtest_cards"],-x["active_now"],x["key"]))
     consult=[dict(r) for r in c.execute("""SELECT provider,count(*) batches,sum(successful) successful,
             sum(truncated) truncated,sum(failed) failed FROM workboard_consultations
             WHERE project_id=? GROUP BY provider ORDER BY batches DESC,provider LIMIT ?""",(project,MAX_ACTORS))]
@@ -291,7 +302,7 @@ def _summary(board,c,project,principal,now,deadline):
     result={"as_of":_iso(now),"project_status":{"total":len(rows),"by_status":{k:status[k] for k in ("ready","blocked","review","playtest","done","in_progress")},
                    "active_leases":sum(map(len,active.values())),"stale_leases":sum(map(len,stale.values()))},
             "contributions":{"actors":ranked[:MAX_ACTORS],"actor_count":len(ranked),"submitted_cards":len(seen),
-              "approved_done":sum(x["approved_done"] for x in ranked),"legacy_playtest_cards":len(legacy_seen),"legacy_events":dict(legacy),
+              "approved_done":sum(x["approved_done"] for x in ranked),"direct_done":sum(x["direct_done"] for x in ranked),"legacy_playtest_cards":len(legacy_seen),"legacy_events":dict(legacy),
               "categories":{k:sum(a["categories"][k] for a in ranked) for k in CATEGORIES}},
             "workers":{"items":workers[:MAX_ACTORS],"count":len(workers),"by_status":dict(Counter(w["status"] for w in workers))},
             "flow":{"buckets":flow,"invalid_time":invalid_time,"window_hours":6},
@@ -317,7 +328,7 @@ def mutation(board,c,project,tail,method,query,body,principal,now):
             raise BoardError(400,"Provide a short explicit provider label")
         counts=tuple(body.get(k) for k in ("successful","truncated","failed"))
         if any(type(n) is not int or not 0<=n<=1000 for n in counts) or not 1<=sum(counts)<=1000:
-            raise BoardError(400,"Consultation batch must report 1â€“1000 explicit outcomes")
+            raise BoardError(400,"Consultation batch must report 1Ã¢â‚¬â€œ1000 explicit outcomes")
         source=oversight._label(body.get("source",""),"Evidence source",160)
         vals=(provider,tid,*counts,source)
         old=c.execute("SELECT provider,task_id,successful,truncated,failed,source FROM workboard_consultations WHERE project_id=? AND id=?",(project,ident)).fetchone()

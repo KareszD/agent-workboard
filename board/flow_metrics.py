@@ -23,7 +23,7 @@ HOURS = 24
 LEGACY = ("task_playtest", "task_done", "task_rework", "run_receipt")
 UTC_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z\Z")
 TYPES = ("task_created", "task_edited", "claimed", "heartbeat", "released",
-         "lease_revoked", "lease_expired", "submitted", "approved", "rework_requested",
+         "lease_revoked", "lease_expired", "submitted", "approved", "completed_direct", "rework_requested",
          "workflow_step_reopened", "workflow_gate_approved", "workflow_gate_rework",
          "usage_reported") + LEGACY
 
@@ -128,7 +128,7 @@ def _snapshot(c, project, now, deadline):
     entry = {}
     last_time = {}
     counts = dict.fromkeys(("submitted_attempts", "approved_attempts", "rework_attempts",
-                            "workflow_gate_approvals", "workflow_gate_reworks"), 0)
+                            "workflow_gate_approvals", "workflow_gate_reworks", "direct_completions"), 0)
     work_times, review_times = [], []
     covered = 0
     consumed_reports = set()
@@ -222,6 +222,13 @@ def _snapshot(c, project, now, deadline):
                     review_times.append(ts - submitted)
                 if typ == "rework_requested":
                     entry[tid] = ("ready", ts)
+            else:
+                quality["excluded_events"] += 1
+        elif typ == "completed_direct":
+            invalidate(tid)
+            if d.get("method") in ("owner_marked", "agent_claimed", "agent_project"):
+                if recent:
+                    counts["direct_completions"] += 1
             else:
                 quality["excluded_events"] += 1
         elif typ in ("released", "lease_revoked", "lease_expired"):

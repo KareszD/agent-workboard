@@ -184,3 +184,10 @@ credentials. See [CONTRIBUTING.md](CONTRIBUTING.md) and
 
 [MIT](LICENSE). Built as a standalone coordination tool; it does not depend on
 a private board, proprietary assets or a particular AI vendor.
+
+
+**Completion policy:** In Settings, a project owner/admin can retain required
+review (default), allow agents to complete their own active claims, or explicitly
+allow project-scoped agents to mark unclaimed/selected cards Done. Human approvals
+can omit the note. Bulk Done is distinct from verified approval, respects dependencies
+and lease fences, and does not change workflow review gates.

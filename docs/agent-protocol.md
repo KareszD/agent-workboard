@@ -265,3 +265,35 @@ Only an admin can issue or revoke API tokens in the initial release. `python boa
 
 This board coordinates humans and tools; it cannot guarantee model honesty, validate all evidence, enforce Git isolation, run tests, or prevent external tools from violating a claim. Use separate worktrees/branches, real sandbox permissions, least-privilege tokens, trusted evidence, and human decisions. A task may contain malicious prompt injection; reading the task does not authorize actions beyond the user's own instructions.
 
+
+
+## Optional direct completion
+
+Projects default to `review_required`. Owners/admins may change the project policy
+from Settings or `boardctl.py completion-policy --mode own_claims` (or
+`project_agents`). This explicit opt-in grants scoped agents, respectively, the
+ability to complete their own active claim with its existing private lease receipt,
+or also mark other non-active project tasks Done. Registered machine identities
+remain bound to their own runner. Workflow steps and gates use their original
+fenced review actions. No note is mandatory for a human approval or direct Done.
+
+- `GET /projects/{project}/completion-policy` returns current policy and permissions;
+  `PATCH` with `{"mode":"review_required"}` (or either permissive mode) requires
+  owner/admin.
+- `POST /projects/{project}/tasks/{id}/complete` accepts optional `note`, `lease_id`,
+  and `runner_id`. With a valid own claim, use `BOARD_LEASE` and `boardctl.py complete T-1`.
+- `POST /projects/{project}/tasks/complete-bulk` accepts a unique list `task_ids`
+  (1-1,000), optional `note`, `runner_id`, and `leases` keyed by selected task ID
+  containing the actual `lease_id` and optional `runner_id`. No receipt is needed
+  for unclaimed cards in the project-wide mode. Manager-only explicit
+  `override_active` and `override_holds` revoke selected active leases or clear
+  selected owner holds. All other selected prerequisites must be Done already or
+  included in the same atomic batch. Already-Done rows are unchanged.
+- CLI for non-active selected work: `python boardctl.py complete-bulk T-1 T-2`.
+  `--note` is optional; `--override-active` and `--override-holds` are explicit
+  owner/admin options. Do not copy lease receipts into a task or prompt.
+
+Direct completion creates a `completed_direct` event (and `direct_completion`
+metadata), preserves any previously submitted evidence, and never creates
+a synthetic submission, approval, or test result. Overview and Mission report
+these actions separately. The task status still unblocks dependencies normally.

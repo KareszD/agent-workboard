@@ -114,7 +114,7 @@ def _id(value: Any, label: str = "task id") -> str:
 
 def _slug(value: Any) -> str:
     if not isinstance(value, str) or not _SLUG.fullmatch(value):
-        raise BoardError(400, "Project id must be a lowercase slug, 1–64 characters")
+        raise BoardError(400, "Project id must be a lowercase slug, 1â€“64 characters")
     return value
 
 
@@ -354,6 +354,8 @@ class Board:
             c.executescript(OVERVIEW_SCHEMA)
             from .mission import SCHEMA as MISSION_SCHEMA
             c.executescript(MISSION_SCHEMA)
+            from .completion import SCHEMA as COMPLETION_SCHEMA
+            c.executescript(COMPLETION_SCHEMA)
         finally:
             if self._anchor is None:
                 c.close()
@@ -436,7 +438,8 @@ class Board:
                 rows = c.execute("SELECT * FROM workboard_projects ORDER BY name,id")
             else:
                 rows = c.execute("SELECT * FROM workboard_projects WHERE id=?", (principal.get("project"),))
-            return {"projects": [self._project_view(r) for r in rows]}
+            from .completion import policy
+            return {"projects": [{**self._project_view(r), "completion_policy": policy(c, r["id"])} for r in rows]}
 
     def create_project(self, body: dict, principal: dict) -> dict:
         self._permit(principal, "admin")
@@ -1101,6 +1104,10 @@ class Board:
             checkpoint=_decode(row["checkpoint"], None), review_evidence=_decode(row["review_evidence"], None),
             notes=notes, routing=routing, requester=self._requester_view(c,row["project_id"],row["id"]),
         )
+        from .completion import task_view as direct_completion_view
+        direct = direct_completion_view(c, row)
+        if direct is not None:
+            result["direct_completion"] = direct
         workflow = route_ctx.get("workflows", {}).get(row["id"])
         if workflow is not None:
             result["workflow"] = {k: v for k, v in workflow.items() if k not in ("common_block", "claim_block")}
@@ -1458,8 +1465,10 @@ class Board:
             state = ("active" if own else "ready" if next_task else
                      "review" if matched["review"] or matched["playtest"] else
                      "blocked" if matched["ready"] or matched["blocked"] else "idle")
+            from .completion import policy as completion_mode
             return {
                 "state": state, "cursor": marker[0], "next_task": None if own else next_task,
+                "completion_policy": completion_mode(c, project),
                 "active": active, "active_count": len(own), "counts": counts, "matched_counts": matched,
                 "expired_projected": marker[1],
                 "routing": {"policy": route_ctx["policy"], "runner_id": self._query_runner(query),
@@ -1839,6 +1848,24 @@ class Board:
             body = {}
         if not isinstance(body, dict):
             raise BoardError(400, "Expected a JSON object")
+        from . import completion
+        if completion.is_route(tail):
+            if method == "GET":
+                c = self._connect()
+                try:
+                    c.execute("PRAGMA query_only=ON")
+                    c.execute("BEGIN")
+                    self._project(c, project_id)
+                    principal = self._fresh_member_principal(c, principal)
+                    self._scope(principal, project_id)
+                    return completion.handle(self, c, method, project_id, tail, query, body, principal, time.time())
+                finally:
+                    c.close()
+            with self._tx() as c:
+                self._project(c, project_id)
+                principal = self._fresh_member_principal(c, principal)
+                self._scope(principal, project_id)
+                return completion.handle(self, c, method, project_id, tail, query, body, principal, time.time())
         from .collaboration import event_snapshot, fresh_principal, handle_messages, is_message_read, is_message_write
         if method == "GET" and tail == ["events", "feed"]:
             return event_snapshot(self, project_id, query, principal)

@@ -64,6 +64,10 @@ launch a model; ordinary unregistered manual tokens remain supported. Run:
    On real completion use `hook review ID --summary "actual result" --evidence
    "actual proof or limitation"` (add `--review-kind playtest` when needed).
    Review is not Done. Never automate owner approval or fabricate evidence.
+   If context reports own_claims or project_agents, explicitly permitted
+   direct completion uses `complete ID` with the current claim receipt.
+   Project_agents also allows scoped non-active `complete-bulk ID ...`.
+   Direct Done is not independent review; retain actual evidence as appropriate.
 5. The runner can invoke another bounded wait after handoff. No work available
    is a normal result. For explicit claims, pause and review, use a fresh,
    stable global --request-id and preserve it privately before calling. The
@@ -454,7 +458,7 @@ def add_collaboration_parser(sub):
         x.add_argument("id", help="Run ID")
         x.add_argument("step", help="Gate step")
         x.add_argument("--attempt", type=int, required=True)
-        x.add_argument("--note", required=True)
+        x.add_argument("--note", required=action == "rework", default="")
         x.add_argument("--confirm", action="store_true", required=True)
         if action == "rework":
             x.add_argument("--rework-step", required=True)
@@ -721,7 +725,7 @@ def oversight_cli(args, c):
         steps=[]
         for a,o,n in args.step:
             if a not in ACTIONS or o not in OUTCOMES or not re.fullmatch("[1-9][0-9]{0,3}",n) or int(n)>1000:
-                raise BoardError("Invalid execution step; use published action/outcome and count 1–1000.",exit_code=2)
+                raise BoardError("Invalid execution step; use published action/outcome and count 1Ã¢â‚¬â€œ1000.",exit_code=2)
             steps.append({"action":a,"outcome":o,"count":int(n)})
         return request("POST","/execution"+task,{**fence,"report_id":args.report_id,"steps":steps})
     if action == "usage-report":
@@ -842,6 +846,19 @@ def parser() -> argparse.ArgumentParser:
     submit.add_argument("--evidence", action="append")
     submit.add_argument("--commit-sha")
     submit.add_argument("--review-kind", choices=("review", "playtest"), default="review")
+    complete = sub.add_parser("complete", help="Mark Done directly when the project policy allows; not approval.")
+    complete.add_argument("id")
+    complete.add_argument("--lease", help="Current claim receipt; prefer BOARD_LEASE.")
+    complete.add_argument("--note", default="")
+    complete.add_argument("--override-active", action="store_true", help="Owner/admin only: revoke active lease.")
+    complete.add_argument("--override-holds", action="store_true", help="Owner/admin only: clear owner hold.")
+    bulk = sub.add_parser("complete-bulk", help="Atomically mark selected non-active tasks Done under project policy.")
+    bulk.add_argument("ids", nargs="+")
+    bulk.add_argument("--note", default="")
+    bulk.add_argument("--override-active", action="store_true")
+    bulk.add_argument("--override-holds", action="store_true")
+    cp = sub.add_parser("completion-policy", help="Inspect or set project completion policy (owner/admin to change).")
+    cp.add_argument("--mode", choices=("review_required", "own_claims", "project_agents"))
     note = sub.add_parser("note", help="Append a task comment using authenticated identity.")
     note.add_argument("id")
     note.add_argument("body")
@@ -849,7 +866,7 @@ def parser() -> argparse.ArgumentParser:
         a = sub.add_parser(action, help="Revoke an active lease as owner." if action == "revoke"
                            else f"{action.capitalize()} a submitted task as owner.")
         a.add_argument("id")
-        a.add_argument("--note", required=True)
+        a.add_argument("--note", required=action != "approve", default="")
         if action != "revoke":
             a.add_argument("--expected-attempt", type=int)
             a.add_argument("--expected-submission-id", type=int)
@@ -1142,7 +1159,18 @@ def execute(args: argparse.Namespace) -> tuple[Any, str | None]:
         return req("POST", base + "/claim-next",
                    strip_none({"kind": args.kind, "model_hint": args.model_hint, "priority": args.priority,
                                "feature": args.feature, "lease_seconds": args.lease_seconds, "branch": args.branch, **runner_fields(args, c, ready=True, kind="cli")}))
+    if args.cmd == "completion-policy":
+        return req("PATCH" if args.mode else "GET", c.project_path("/completion-policy"),
+                   {"mode": args.mode} if args.mode else None)
+    if args.cmd == "complete-bulk":
+        return req("POST", base + "/complete-bulk", {"task_ids": [identifier(i, "task ID") for i in args.ids],
+                   "note": args.note, "override_active": args.override_active, "override_holds": args.override_holds,
+                   **runner_fields(args, c)})
     path = base + "/" + identifier(args.id, "task ID")
+    if args.cmd == "complete":
+        return req("POST", path + "/complete", strip_none({"lease_id": args.lease or os.environ.get("BOARD_LEASE") or None,
+                   "note": args.note, "override_active": args.override_active, "override_holds": args.override_holds,
+                   **runner_fields(args, c)}))
     if args.cmd == "show":
         return req("GET", path)
     if args.cmd == "claim":

@@ -26,7 +26,7 @@ CREATE INDEX IF NOT EXISTS workboard_mission_lease_actor ON workboard_tasks(proj
 ACTIONS = ("inspect","edit","build","test","commit","review","render","package","workflow")
 OUTCOMES = ("started","finished","passed","failed","blocked","skipped","completed","cancelled","stopped")
 GROUPS = {
-    **dict.fromkeys(("claimed","checkpoint","released","lease_revoked","lease_expired","submitted","task_created","task_edited"),"work"),
+    **dict.fromkeys(("claimed","checkpoint","released","lease_revoked","lease_expired","submitted","completed_direct","task_created","task_edited"),"work"),
     **dict.fromkeys(("approved","rework_requested","workflow_gate_approved","workflow_gate_rework"),"review"),
     **dict.fromkeys(("evidence_reported","git_delivery_recorded","overview_evidence_pinned"),"evidence"),
     "usage_reported":"usage","execution_reported":"execution","task_message_posted":"communication",

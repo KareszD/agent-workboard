@@ -29,7 +29,7 @@ _TYPE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 _SUMMARIES = {
     "task_created": "Task created", "task_edited": "Task edited", "claimed": "Claimed",
     "checkpoint": "Checkpoint saved", "released": "Released", "submitted": "Submitted for review",
-    "approved": "Approved", "rework_requested": "Requested rework", "lease_revoked": "Lease revoked",
+    "approved": "Approved", "completed_direct": "Marked Done without review", "rework_requested": "Requested rework", "lease_revoked": "Lease revoked",
     "lease_expired": "Lease expired", "commented": "Comment added",
     "task_message_posted": "Message posted", "task_routing_changed": "Routing changed",
     "task_requester_adopted": "Requester adopted", "requirements_changed": "Requirements changed",

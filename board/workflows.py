@@ -601,7 +601,7 @@ def gate_decision(board,c,project,rid,key,body,principal,now):
     decision=body.get("decision")
     if decision not in ("approve","rework"):
         raise BoardError(400,"decision must be approve or rework")
-    note=_text(body.get("note",""),"note",maximum=8000,required=True)
+    note=_text(body.get("note",""),"note",maximum=8000,required=decision=="rework")
     attempt=_number(body.get("expected_attempt"),"expected_attempt",1,MAX_ATTEMPT)
     run=fetch_run(c,project,rid)
     mappings=run_steps(c,project,rid)
@@ -641,7 +641,8 @@ def gate_decision(board,c,project,rid,key,body,principal,now):
                   "workflow":{"run_id":rid,"step_key":key,"attempt":attempt}}
         c.execute("UPDATE workboard_tasks SET status='done',review_evidence=?,updated_at=? WHERE project_id=? AND id=?",
                   (_json(evidence),at,project,task["id"]))
-        board._comment(c,project,task["id"],public_reviewer,note)
+        if note:
+            board._comment(c,project,task["id"],public_reviewer,note)
         board._event(c,project,task["id"],"workflow_gate_approved",principal,
                      {"run_id":rid,"step_key":key,"attempt":attempt,"note":note},at)
     else:

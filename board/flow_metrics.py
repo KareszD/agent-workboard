@@ -14,10 +14,13 @@ import time
 
 from .domain import BoardError, _iso
 from .oversight import _PROVIDERS, _TIERS
+from .overview import actor_key
 
 MAX_EVENTS = 250000
 MAX_TASKS = 50000
 MAX_REPORTS = 20000
+MAX_ACTOR_ROWS = 100
+MAX_ACTOR_ANALYSIS = 10000
 ANALYSIS_SECONDS = 3.0
 HOURS = 24
 LEGACY = ("task_playtest", "task_done", "task_rework", "run_receipt")
@@ -72,11 +75,37 @@ def _usage_summary(rows):
 
 def _good_report(r):
     return (r["provider"] in _PROVIDERS and r["model_tier"] in _TIERS
-            and bool(r["actor_id"]) and bool(r["report_id"])
+            and isinstance(r["actor_id"], str) and bool(r["actor_id"])
+            and isinstance(r["report_id"], str) and bool(r["report_id"])
             and all(type(r[k]) is int and 0 <= r[k] <= 10**9
                     for k in ("input_tokens", "output_tokens"))
             and (r["reported_usd_micros"] is None or
                  type(r["reported_usd_micros"]) is int and 0 <= r["reported_usd_micros"] <= 10**9))
+
+
+def _actor_result(project, actors, deadline):
+    """Project-specific pseudonyms only; names already live in the scoped timeline.
+
+    This is an optional presentation of the same measured counters. A pathological
+    number of actors can withhold the breakdown without suppressing or truncating
+    the existing exact project totals. The normal row cap is explicit.
+    """
+    if actors is None:
+        return {"available": False, "actor_count": None, "omitted_actors": None,
+                "rows": [], "reason": "capacity"}
+    ordered = sorted(actors.items(), key=lambda item: (-item[1]["last"], item[0]))
+    rows = []
+    for actor, a in ordered[:MAX_ACTOR_ROWS]:
+        _limit(deadline)
+        rows.append({"actor_key": actor_key(project, actor), "last_at": _iso(a["last"]),
+                     "throughput": a["throughput"],
+                     "latency": {"claim_to_submit": _latency(a["work"]),
+                                 "submit_to_decision": _latency(a["review"])},
+                     "usage": {**_usage_summary(a["reports"]),
+                               "coverage": {"submitted_attempts": a["throughput"]["submitted_attempts"],
+                                            "with_report": a["covered"]}}})
+    return {"available": True, "actor_count": len(actors),
+            "omitted_actors": len(actors) - len(rows), "rows": rows}
 
 
 def snapshot(c, project, now):
@@ -105,6 +134,25 @@ def _snapshot(c, project, now, deadline):
     tasks = {r["id"]: r for r in _rows(c, """SELECT id,status,created_at,agent_id,lease_expires,heartbeat
              FROM workboard_tasks WHERE project_id=?""", (project,), MAX_TASKS, deadline)}
     quality = {"excluded_events": 0, "excluded_reports": 0}
+    actors = {}
+
+    def actor_row(actor, at):
+        nonlocal actors
+        if actors is None:
+            return None
+        if actor not in actors:
+            if len(actors) >= MAX_ACTOR_ANALYSIS:
+                # Explicitly unavailable, never a partial actor total. The exact
+                # project aggregate continues along its original bounded path.
+                actors = None
+                return None
+            actors[actor] = {"last": at, "throughput": dict.fromkeys((
+                "submitted_attempts", "approved_attempts", "rework_attempts", "direct_completions"), 0),
+                "work": [], "review": [], "reports": [], "covered": 0}
+        a = actors[actor]
+        a["last"] = max(a["last"], at)
+        return a
+
     # Day is UTC and indexed. At is validated separately (including on the
     # boundary days); no pricing inference or arbitrary provider labels.
     reports = {}
@@ -119,6 +167,9 @@ def _snapshot(c, project, now, deadline):
         if start <= ts <= now:
             reports[(r["actor_id"], r["report_id"])] = r
             groups[(r["provider"], r["model_tier"])].append(r)
+            a = actor_row(r["actor_id"], ts)
+            if a is not None:
+                a["reports"].append(r)
     # Process event IDs in insertion order, not timestamp sort. Same-ms
     # events have a deterministic order, and a clock reversal invalidates
     # attribution rather than producing a negative duration. Earlier claims
@@ -150,7 +201,8 @@ def _snapshot(c, project, now, deadline):
             d = json.loads(e["details"])
         except (ValueError, TypeError, RecursionError):
             d = None
-        if (not isinstance(d, dict) or d.get("legacy_import") or typ in LEGACY or not actor or
+        if (not isinstance(d, dict) or d.get("legacy_import") or typ in LEGACY or
+                not isinstance(actor, str) or not actor or
                 ts is None or ts > now or ts < last_time.get(tid, -math.inf)):
             invalidate(tid)
             quality["excluded_events"] += 1
@@ -205,12 +257,21 @@ def _snapshot(c, project, now, deadline):
             kind = d.get("review_kind")
             if (claim and claim["actor"] == actor and ts <= claim["expires"] and
                     kind in ("review", "playtest") and d.get("submitted_at") == e["at"]):
-                pending[tid] = ts
+                # Keep the actual submitting actor with the pending attempt.
+                # A subsequent human approval is an outcome of this attempt,
+                # not another task delivered by the person making the decision.
+                pending[tid] = (ts, actor)
                 entry[tid] = (kind, ts)
                 if recent:
                     counts["submitted_attempts"] += 1
-                    work_times.append(ts - claim["at"])
+                    duration = ts - claim["at"]
+                    work_times.append(duration)
                     covered += int(claim["reported"])
+                    a = actor_row(actor, ts)
+                    if a is not None:
+                        a["throughput"]["submitted_attempts"] += 1
+                        a["work"].append(duration)
+                        a["covered"] += int(claim["reported"])
             else:
                 quality["excluded_events"] += 1
         elif typ in ("approved", "rework_requested"):
@@ -218,8 +279,14 @@ def _snapshot(c, project, now, deadline):
             invalidate(tid)
             if submitted is not None and isinstance(d.get("note"), str):
                 if recent:
-                    counts["approved_attempts" if typ == "approved" else "rework_attempts"] += 1
-                    review_times.append(ts - submitted)
+                    key = "approved_attempts" if typ == "approved" else "rework_attempts"
+                    counts[key] += 1
+                    duration = ts - submitted[0]
+                    review_times.append(duration)
+                    a = actor_row(submitted[1], ts)
+                    if a is not None:
+                        a["throughput"][key] += 1
+                        a["review"].append(duration)
                 if typ == "rework_requested":
                     entry[tid] = ("ready", ts)
             else:
@@ -229,6 +296,9 @@ def _snapshot(c, project, now, deadline):
             if d.get("method") in ("owner_marked", "agent_claimed", "agent_project"):
                 if recent:
                     counts["direct_completions"] += 1
+                    a = actor_row(actor, ts)
+                    if a is not None:
+                        a["throughput"]["direct_completions"] += 1
             else:
                 quality["excluded_events"] += 1
         elif typ in ("released", "lease_revoked", "lease_expired"):
@@ -299,5 +369,16 @@ def _snapshot(c, project, now, deadline):
             "throughput": counts, "latency": {"claim_to_submit": _latency(work_times),
             "submit_to_decision": _latency(review_times)}, "queues": queues, "usage": usage,
             "quality": quality}
+    # The existing project aggregate is already complete and within budget.
+    # If only the optional presentation exceeds the remaining analysis time,
+    # withhold it explicitly rather than failing or returning half a breakdown.
     _limit(deadline)
+    try:
+        result["by_actor"] = _actor_result(project, actors, deadline)
+        _limit(deadline)
+    except BoardError as error:
+        if error.status != 503:
+            raise
+        result["by_actor"] = {"available": False, "actor_count": None, "omitted_actors": None,
+                              "rows": [], "reason": "time_budget"}
     return result

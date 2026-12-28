@@ -419,8 +419,9 @@ function missionDuration(n){if(n==null||!Number.isFinite(n))return 'Unknown';ret
 function missionNum(n){return Number.isSafeInteger(n)&&n>=0?n.toLocaleString():'Not reported'}
 const missionNames={claimed:'Claimed task',checkpoint:'Saved checkpoint',submitted:'Submitted for review',approved:'Approved submission',completed_direct:'Marked Done without review',released:'Released task',lease_revoked:'Lease revoked',lease_expired:'Lease expired',rework_requested:'Requested rework',workflow_gate_approved:'Approved workflow gate',workflow_gate_rework:'Returned workflow gate',task_message_posted:'Posted task message',execution_reported:'Reported hook activity',evidence_reported:'Filed evidence',usage_reported:'Reported usage',git_delivery_recorded:'Recorded Git delivery',overview_evidence_pinned:'Pinned evidence',task_created:'Created task',task_edited:'Edited task'};
 function renderMission(){
-  return heading('Mission control','Live view of what agents report. No model is asked to narrate its work.',button('Project overview','data-view-link="overview"'))+
-    '<div class="mission-grid"><section class="panel panel-padded mission-feed"><div class="wf-panel-head"><h2>Live activity</h2><span role="status" id="mc-state">Connecting…</span></div><div class="action-row"><label>Agent <select id="mc-actor" aria-label="Filter by agent"></select></label><label>Show <select id="mc-group" aria-label="Filter by activity type">'+['all','work','execution','review','evidence','usage','communication'].map(x=>'<option value="'+x+'">'+(x==='all'?'All activity':x)+'</option>').join('')+'</select></label>'+button('Pause live','data-mc="pause" id="mc-pause"')+'</div><small class="muted">Newest first. Filters apply to loaded history. Hook counters are self-reported, not a transcript. No heartbeats in the timeline.</small><ol id="mc-rows" class="mission-rows"></ol>'+button('Pause &amp; load earlier activity','data-mc="older" id="mc-older"')+'</section><div class="mission-aside"><section class="panel panel-padded"><h2>Agent signals</h2><p class="muted">A lease reserves work. A runner heartbeat only means its adapter checked in, not that a model is executing.</p><div id="mc-workers"></div></section><section class="panel panel-padded"><h2>Flow &amp; usage</h2><div id="mc-metrics"></div></section></div></div>'
+  return heading('Mission control','Live view of what agents report. No model is asked to narrate its work.',button('Agent metrics','data-mc="metrics"')+button('Project overview','data-view-link="overview"'))+
+    '<div class="mission-grid"><section class="panel panel-padded mission-feed"><div class="wf-panel-head"><h2>Live activity</h2><span role="status" id="mc-state">Connecting…</span></div><div class="action-row"><label>Agent <select id="mc-actor" aria-label="Filter by agent"></select></label><label>Show <select id="mc-group" aria-label="Filter by activity type">'+['all','work','execution','review','evidence','usage','communication'].map(x=>'<option value="'+x+'">'+(x==='all'?'All activity':x)+'</option>').join('')+'</select></label>'+button('Pause live','data-mc="pause" id="mc-pause"')+'</div><small class="muted">Newest first. Filters apply to loaded history. Hook counters are self-reported, not a transcript. No heartbeats in the timeline.</small><ol id="mc-rows" class="mission-rows"></ol>'+button('Pause &amp; load earlier activity','data-mc="older" id="mc-older"')+'</section><div class="mission-aside"><section class="panel panel-padded"><h2>Agent signals</h2><p class="muted">A lease reserves work. A runner heartbeat only means its adapter checked in, not that a model is executing.</p><div id="mc-workers"></div></section><section class="panel panel-padded"><h2>Flow &amp; usage</h2><div id="mc-metrics"></div></section></div></div>'+
+    '<section class="panel panel-padded mc-actors" id="mc-actor-metrics" aria-labelledby="mc-actors-title" tabindex="-1"><div class="wf-panel-head"><h2 id="mc-actors-title">Measured agent activity</h2><span class="muted">Rolling 24 hours</span></div><p class="muted">Outcomes follow the submitting agent, not the person who approved it. Direct Done is separate. Usage is reported, not estimated billing; coverage can be incomplete. Select an actor to filter the loaded live activity.</p><div id="mc-actor-rows"></div></section>'
 }
 function heldText(w){
   const list=fresh=>arr(w.tasks).filter(t=>!!t.fresh===fresh).map(t=>t.task_id).sort((a,b)=>String(a).localeCompare(String(b),undefined,{numeric:true}));
@@ -428,10 +429,46 @@ function heldText(w){
   if(held.length||expired.length)return [held.length?'Holds '+held.join(', '):'',expired.length?'Expired lease on '+expired.join(', '):''].filter(Boolean).join(' · ');
   return new Date(w.last_board_contact).getTime()>Date.now()-900000?'Idle · no held task':'Offline · no recent board contact';
 }
+function missionActorKey(value){return typeof value==='string'&&/^[a-f0-9]{16}$/.test(value)}
+function missionActorRows(m){return arr(m?.by_actor?.rows).filter(r=>r&&missionActorKey(r.actor_key))}
+function missionActorLabel(actors,key){return typeof actors.get(key)==='string'&&actors.get(key)?actors.get(key):'Actor '+key.slice(0,6)}
+function missionActorPaint(s,actors){
+  const el=$('#mc-actor-rows');if(!el)return;
+  const m=s.metrics,by=m?.by_actor;let html='';
+  if(!m)html='<p class="muted">'+h(s.metricError||'Loading measured activity…')+'</p>';
+  else if(!by)html='<p class="muted">Per-agent metrics are not available on this server version.</p>';
+  else if(by.available!==true)html='<p class="notice">Agent breakdown unavailable at the current analysis limit. Project totals above are still exact; no partial actor totals are shown.</p>';
+  else{
+    const rows=missionActorRows(m);
+    if(!rows.length)html='<p class="muted">No attributed submissions, decisions, direct completions or usage reports in this window. A lease alone is not measured delivery.</p>';
+    else{
+      html='<p class="small muted mc-actors-count">'+h(missionNum(rows.length))+' of '+h(missionNum(by.actor_count))+' measured actors · latest attributed activity first · '+h(formatDate(m.as_of))+'</p>'+
+        (by.omitted_actors>0?'<p class="notice">'+h(missionNum(by.omitted_actors))+' older actors are not shown; project totals include them.</p>':'')+
+        '<div class="mc-actor-list">'+rows.map(r=>{
+          const k=r.actor_key,t=obj(r.throughput),u=obj(r.usage),l=obj(r.latency),w=obj(l.claim_to_submit),d=obj(l.submit_to_decision),c=obj(u.coverage),name=missionActorLabel(actors,k),following=s.actor===k;
+          const cost=Number.isSafeInteger(u.known_usd_micros)&&u.known_usd_micros>=0&&u.priced_reports>0?'$'+(u.known_usd_micros/1e6).toFixed(4):'Not reported';
+          const metric=(label,value,detail)=>'<div class="mc-actor-metric"><dt>'+h(label)+'</dt><dd>'+h(value)+(detail?'<small>'+h(detail)+'</small>':'')+'</dd></div>';
+          return '<article class="mc-actor-card'+(following?' selected':'')+'" data-actor-key="'+h(k)+'"><header class="mc-actor-head"><div><strong>'+h(name)+'</strong><small>Last attributed '+h(formatDate(r.last_at))+' · '+h(k.slice(0,6))+'</small></div>'+button(following?'Clear filter':'Filter live activity','data-mc="actor" data-mc-key="'+h(k)+'" aria-pressed="'+following+'" aria-label="'+h((following?'Clear activity filter for ':'Filter live activity for ')+name+' '+k.slice(0,6))+'"','button subtle')+'</header><dl class="mc-actor-stats">'+[
+            metric('Submitted / approved / rework',[t.submitted_attempts,t.approved_attempts,t.rework_attempts].map(missionNum).join(' / '),'Observed attempts'),
+            metric('Direct Done',missionNum(t.direct_completions),'Not review approval'),
+            metric('Median claim to submit',missionDuration(w.median_seconds),missionNum(w.samples)+' matched · decision wait '+missionDuration(d.median_seconds)+' ('+missionNum(d.samples)+')'),
+            metric('Reported input / output',missionNum(u.input_tokens)+' / '+missionNum(u.output_tokens),'Tokens · '+missionNum(u.reports)+' reports'),
+            metric('Reported cost',cost,missionNum(u.priced_reports)+' priced · '+missionNum(u.unpriced_reports)+' unpriced'),
+            metric('Reporting coverage',missionNum(c.with_report)+' / '+missionNum(c.submitted_attempts),'Observed submitted attempts')
+          ].join('')+'</dl></article>';
+        }).join('')+'</div>';
+    }
+  }
+  if(s.actorHtml!==html||!el.dataset.rendered){
+    const focused=el.contains(document.activeElement)?document.activeElement?.dataset.mcKey:null;
+    s.actorHtml=html;el.innerHTML=html;el.dataset.rendered='1';
+    if(focused)Array.from(el.querySelectorAll('[data-mc-key]')).find(b=>b.dataset.mcKey===focused)?.focus({preventScroll:true});
+  }
+}
 function missionPaint(s){
   if(!missionValid(s)||!$('#mc-rows'))return;
   $('#mc-state').textContent=s.status;$('#mc-pause').textContent=s.paused?'Resume live':'Pause live';
-  const timeline=Array.from(new Map([...s.rows,...s.history].map(e=>[e.id,e])).values()),actors=new Map([...s.workers.map(w=>[w.key,w.label]),...timeline.map(e=>[e.actor_key,e.actor])]);if(s.actor&&!actors.has(s.actor))actors.set(s.actor,'Selected agent');
+  const timeline=Array.from(new Map([...s.rows,...s.history].map(e=>[e.id,e])).values()),actors=new Map([...timeline.slice().reverse().map(e=>[e.actor_key,e.actor]),...s.workers.map(w=>[w.key,w.label])]);for(const r of missionActorRows(s.metrics)){if(!actors.has(r.actor_key))actors.set(r.actor_key,missionActorLabel(actors,r.actor_key))}if(s.actor&&!actors.has(s.actor))actors.set(s.actor,'Selected agent');
   const select=$('#mc-actor'),opts='<option value="">All agents</option>'+[...actors].sort((a,b)=>a[1].localeCompare(b[1])).map(([k,v])=>'<option value="'+h(k)+'">'+h(v)+' · '+h(k.slice(0,4))+'</option>').join('');
   if(select.innerHTML!==opts)select.innerHTML=opts;select.value=s.actor;$('#mc-group').value=s.group;
   const rows=timeline.filter(e=>(!s.actor||e.actor_key===s.actor)&&(s.group==='all'||e.group===s.group));
@@ -440,7 +477,8 @@ function missionPaint(s){
   $('#mc-older').hidden=!s.before||s.history.length>=320;$('#mc-older').disabled=!!s.loadingHistory;
   const workers=s.workers.filter(w=>!s.actor||w.key===s.actor);
   $('#mc-workers').innerHTML=workers.map(w=>'<article class="mc-worker"><strong>'+h(w.label)+'</strong><span>'+h(heldText(w))+'</span><small>'+h(w.last_runner_heartbeat?'Runner heartbeat '+ago(w.last_runner_heartbeat):'Runner heartbeat not reported')+' · '+h('Board contact '+ago(w.last_board_contact))+'</small></article>').join('')||'<p class="muted">No matching recorded worker.</p>';
-  const m=s.metrics,el=$('#mc-metrics');if(!m){el.textContent=s.metricError||'Loading measured activity…';return}
+  missionActorPaint(s,actors);
+  const m=s.metrics,el=$('#mc-metrics');if(!m){el.textContent=s.metricError||'Loading measured activity…';delete el.dataset.stamp;return}
   const t=m.throughput,l=m.latency,u=m.usage,q=m.queues;
   const htmlMetrics='<p class="muted">Project totals · rolling 24 hours · '+h(formatDate(m.as_of))+'</p>'+[
     ['Submitted / approved / rework', [t.submitted_attempts,t.approved_attempts,t.rework_attempts].map(missionNum).join(' / ')],
@@ -457,7 +495,7 @@ function missionPaint(s){
     '<p class="muted">Measured attempts only. Missing price or usage is unknown, not zero. '+h(missionNum(u.unpriced_reports))+' unpriced reports. '+h(missionNum(m.quality.excluded_events))+' history events and '+h(missionNum(m.quality.excluded_reports))+' report rows excluded from analysis. No estimates or provider calls.</p>';
   if(el.dataset.stamp!==m.as_of){el.innerHTML=htmlMetrics;el.dataset.stamp=m.as_of}
 }
-function missionClearData(s){s.rows=[];s.history=[];s.workers=[];s.metrics=null;s.before=null;s.loaded=false;s.lastRows=null}
+function missionClearData(s){s.rows=[];s.history=[];s.workers=[];s.metrics=null;s.before=null;s.loaded=false;s.lastRows=null;s.actorHtml=null}
 async function missionTick(s){
   if(!missionPresent(s)||s.paused||s.running)return;s.running=true;let delay=250;
   try{
@@ -497,8 +535,13 @@ function missionStart(){
   }
   missionEnd();const s={scope:currentScope(),abort:new AbortController(),status:'Connecting…',paused:false,running:false,rows:[],workers:[],history:[],group:'all',actor:'',metrics:null,cursor:0,backoff:1000,dirty:true};missionSession=s;void missionTick(s)
 }
-async function missionAction(type){
+async function missionAction(type,key=''){
+  if(type==='metrics'&&state.view==='mission'){const panel=$('#mc-actor-metrics');panel?.focus({preventScroll:true});panel?.scrollIntoView({block:'start'});return}
   const s=missionSession;if(!s||!missionPresent(s))return;
+  if(type==='actor'&&missionActorKey(key)&&missionActorRows(s.metrics).some(r=>r.actor_key===key)){
+    s.actor=s.actor===key?'':key;s.group='all';missionPaint(s);
+    $('#mc-actor')?.focus({preventScroll:true});$('.mission-feed')?.scrollIntoView({block:'start'});return;
+  }
   if(type==='pause'){const paused=!s.paused;missionEnd();const n={...s,abort:new AbortController(),history:paused?s.history:[],before:paused?s.before:null,paused,running:false,timer:null,status:paused?'Paused':'Reconnecting',dirty:true,loadingHistory:false};missionSession=n;missionPaint(n);if(!paused)void missionTick(n);return}
   if(type==='older'&&!s.paused&&s.before){await missionAction('pause');return missionAction('older')}
   if(type==='older'&&s.before&&!s.loadingHistory&&s.history.length<320){s.loadingHistory=true;const before=s.before;try{const d=await api(projectPath('/overview/live?before='+before),'GET',undefined,'',s.abort.signal);if(missionPresent(s)){s.history=s.history.concat(d.events);s.before=d.next_before}}catch(e){if(missionPresent(s)){if([401,403,409].includes(e.status)){missionClearData(s);s.status='Access changed. Sign in again.';s.metricError='Not available.';void refresh({force:true})}else notify('Could not load earlier activity.',true)}}finally{if(missionPresent(s)){s.loadingHistory=false;missionPaint(s)}}}
@@ -1904,7 +1947,7 @@ document.addEventListener('click',async e=>{
     if(b.dataset.chat){b.disabled=true;try{if(b.dataset.chat.startsWith('feed-'))await feedAction(b.dataset.chat);else await chatClick(b)}catch(e){notify(e.message,true)}finally{b.disabled=false}return}
     if(b.dataset.wf){b.disabled=true;try{await wfAction(b)}catch(e){notify(e.message,true)}finally{b.disabled=false}return}
     if(b.hasAttribute('data-view')){setView(b.dataset.view);return}
-  if(b.hasAttribute('data-mc')){void missionAction(b.dataset.mc);return}
+  if(b.hasAttribute('data-mc')){void missionAction(b.dataset.mc,b.dataset.mcKey||'');return}
   if(b.hasAttribute('data-view-link')){if($('#modal').open){closeModal();if($('#modal').open)return}setView(b.dataset.viewLink);return}
   if(b.dataset.task){if($('#modal').open){closeModal();if($('#modal').open)return}
     void openTaskAnywhere(b.dataset.task);return}

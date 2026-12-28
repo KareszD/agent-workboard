@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from board import flow_metrics, oversight
 from board.domain import BoardError, _SCHEMA, _iso
+from board.overview import actor_key
 
 NOW = 1800000000.0
 START = NOW - 86400
@@ -46,11 +47,11 @@ class FlowMetricsTest(unittest.TestCase):
     def decide(self, tid, at, typ="approved", **kw):
         self.event(tid,typ,at,{"note":"private review note"},actor="private-owner",**kw)
 
-    def report(self, tid, at, *, rid="r1", cost=None, provider="openai", tier="standard", p="demo", input_tokens=7, output_tokens=3):
+    def report(self, tid, at, *, rid="r1", cost=None, provider="openai", tier="standard", p="demo", input_tokens=7, output_tokens=3, actor="private-agent"):
         self.c.execute("""INSERT INTO workboard_usage_reports VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                       (p,tid,"private-agent","private-subject",rid,"private-digest","private-fingerprint",flow_metrics._day(at),_iso(at),
+                       (p,tid,actor,"private-subject",rid,"private-digest","private-fingerprint",flow_metrics._day(at),_iso(at),
                         input_tokens,output_tokens,cost,provider,tier))
-        self.event(tid,"usage_reported",at,{"id":rid},p=p)
+        self.event(tid,"usage_reported",at,{"id":rid},p=p,actor=actor)
 
     def metrics(self):
         return flow_metrics.snapshot(self.c,"demo",NOW)
@@ -67,6 +68,7 @@ class FlowMetricsTest(unittest.TestCase):
         self.assertIsNone(m["usage"]["known_usd_micros"])
         self.assertEqual(m["usage"]["coverage"],{"submitted_attempts":0,"with_report":0})
         self.assertIsNone(m["queues"]["active"]["oldest_age_seconds"])
+        self.assertEqual(m["by_actor"], {"available": True, "actor_count": 0, "omitted_actors": 0, "rows": []})
 
     def test_native_attempts_window_and_rework(self):
         t=self.task("t","done")
@@ -177,6 +179,112 @@ class FlowMetricsTest(unittest.TestCase):
                                          "workflow_gate_approvals":1,"workflow_gate_reworks":1,"direct_completions":0})
         self.assertIsNone(m["latency"]["submit_to_decision"]["median_seconds"])
 
+    def test_actor_breakdown_matches_exact_attempts_and_usage_without_raw_identity(self):
+        first = self.task("first", "done")
+        self.claim(first, START-80, expiry=START+500)
+        self.report(first, START+5, rid="private-a-report", cost=0, input_tokens=11, output_tokens=3)
+        self.submit(first, START+20)
+        self.decide(first, START+35, "rework_requested")
+        self.claim(first, START+40, actor="private-second")
+        self.report(first, START+50, rid="private-b-report", actor="private-second", input_tokens=30, output_tokens=4)
+        self.submit(first, START+60, actor="private-second")
+        self.decide(first, START+100)
+        # Approval can arrive in-window for an older submission: the original
+        # submitter receives the decision, not its manager nor a new submission.
+        older = self.task("older", "done", created=START-2000)
+        self.claim(older, START-500, actor="private-agent")
+        self.submit(older, START-100, actor="private-agent")
+        self.decide(older, START+110)
+        # Reported usage not tied to submitted attempts is not fabricated
+        # coverage. It is still real reported consumption in the same window.
+        active = self.task("active", "ready")
+        self.claim(active, START+120, actor="private-spent")
+        self.report(active, START+130, rid="private-c-report", actor="private-spent", cost=25, input_tokens=0, output_tokens=0)
+        self.event(active, "released", START+140, {"status":"ready"}, actor="private-spent")
+        unreported = self.task("unreported", "review")
+        self.claim(unreported, START+150, actor="private-unreported")
+        self.submit(unreported, START+160, actor="private-unreported")
+        direct = self.task("direct", "done")
+        self.event(direct, "completed_direct", START+180, {"method":"owner_marked"}, actor="private-owner")
+        gate = self.task("gate", "done")
+        self.event(gate, "workflow_gate_approved", START+190, {"run_id":"run", "step_key":"gate", "attempt":1}, actor="private-gate")
+        other = self.task("other", "review", p="other")
+        self.claim(other, START+200, p="other")
+        self.report(other, START+210, rid="private-foreign", p="other", cost=99999)
+        self.submit(other, START+220, p="other")
+        m = self.metrics()
+        by_actor = m["by_actor"]
+        rows = {r["actor_key"]:r for r in by_actor["rows"]}
+        self.assertEqual(by_actor["actor_count"], 5)
+        self.assertEqual(by_actor["omitted_actors"], 0)
+        self.assertTrue(by_actor["available"])
+        a, b, spent, missing, owner = (rows[actor_key("demo", x)] for x in (
+            "private-agent", "private-second", "private-spent", "private-unreported", "private-owner"))
+        self.assertEqual(a["throughput"], {"submitted_attempts":1,"approved_attempts":1,"rework_attempts":1,"direct_completions":0})
+        self.assertEqual(b["throughput"], {"submitted_attempts":1,"approved_attempts":1,"rework_attempts":0,"direct_completions":0})
+        self.assertEqual(a["latency"]["claim_to_submit"], {"median_seconds":100,"samples":1})
+        self.assertEqual(a["latency"]["submit_to_decision"], {"median_seconds":112.5,"samples":2})
+        self.assertEqual(a["usage"]["coverage"], {"submitted_attempts":1,"with_report":1})
+        self.assertEqual((a["usage"]["input_tokens"],a["usage"]["output_tokens"],a["usage"]["known_usd_micros"],a["usage"]["priced_reports"]),(11,3,0,1))
+        self.assertEqual(b["usage"]["coverage"], {"submitted_attempts":1,"with_report":1})
+        self.assertIsNone(b["usage"]["known_usd_micros"])
+        self.assertEqual(b["usage"]["unpriced_reports"], 1)
+        self.assertEqual(spent["usage"]["coverage"], {"submitted_attempts":0,"with_report":0})
+        self.assertEqual((spent["usage"]["input_tokens"],spent["usage"]["known_usd_micros"]),(0,25))
+        self.assertEqual(missing["usage"]["coverage"], {"submitted_attempts":1,"with_report":0})
+        self.assertIsNone(missing["usage"]["input_tokens"])
+        self.assertEqual(owner["throughput"], {"submitted_attempts":0,"approved_attempts":0,"rework_attempts":0,"direct_completions":1})
+        self.assertNotIn(actor_key("demo", "private-gate"), rows)
+        self.assertNotIn(actor_key("other", "private-agent"), rows)
+        for k in a["throughput"]:
+            self.assertEqual(sum(r["throughput"][k] for r in rows.values()),m["throughput"][k])
+        for k in ("reports", "priced_reports", "unpriced_reports", "input_tokens", "output_tokens", "known_usd_micros"):
+            self.assertEqual(sum(r["usage"][k] or 0 for r in rows.values()),m["usage"][k])
+        self.assertEqual(sum(r["usage"]["coverage"]["with_report"] for r in rows.values()),m["usage"]["coverage"]["with_report"])
+        self.assertEqual([r["last_at"] for r in by_actor["rows"]], sorted((r["last_at"] for r in by_actor["rows"]),reverse=True))
+        self.assertNotIn("private", json.dumps(m))
+
+    def test_actor_caps_explicit_never_hide_or_truncate_project_totals(self):
+        for i in range(3):
+            t=self.task(str(i), "review")
+            actor=f"private-{i}"
+            self.claim(t,START+10+i,actor=actor)
+            self.submit(t,START+20+i,actor=actor)
+        exact = self.metrics()
+        with patch.object(flow_metrics,"MAX_ACTOR_ROWS",2):
+            m = self.metrics()
+            self.assertEqual(m["by_actor"]["actor_count"],3)
+            self.assertEqual(m["by_actor"]["omitted_actors"],1)
+            self.assertEqual([r["actor_key"] for r in m["by_actor"]["rows"]],
+                             [actor_key("demo","private-2"),actor_key("demo","private-1")])
+            self.assertEqual({k:v for k,v in m.items() if k!="by_actor"}, {k:v for k,v in exact.items() if k!="by_actor"})
+        with patch.object(flow_metrics,"MAX_ACTOR_ANALYSIS",2):
+            m = self.metrics()
+            self.assertEqual(m["by_actor"],{"available":False,"actor_count":None,"omitted_actors":None,"rows":[],"reason":"capacity"})
+            self.assertEqual({k:v for k,v in m.items() if k!="by_actor"}, {k:v for k,v in exact.items() if k!="by_actor"})
+
+    def test_actor_presentation_timeout_preserves_validated_project_totals(self):
+        tid = self.task("time", "review")
+        self.claim(tid, START+10)
+        self.submit(tid, START+20)
+        exact = self.metrics()
+        with patch.object(flow_metrics, "_actor_result", side_effect=BoardError(503, "test presentation limit")):
+            m = self.metrics()
+        self.assertEqual(m["by_actor"], {"available":False,"actor_count":None,"omitted_actors":None,"rows":[],"reason":"time_budget"})
+        self.assertEqual({k:v for k,v in m.items() if k!="by_actor"}, {k:v for k,v in exact.items() if k!="by_actor"})
+
+    def test_nontext_actor_row_is_excluded_not_exposed(self):
+        tid = self.task("bad-actor","done")
+        blob=sqlite3.Binary(b"private-binary-actor")
+        self.claim(tid,START+10,actor=blob)
+        self.submit(tid,START+20,actor=blob)
+        self.decide(tid,START+30)
+        m=self.metrics()
+        self.assertGreater(m["quality"]["excluded_events"],0)
+        self.assertEqual(m["throughput"]["submitted_attempts"],0)
+        self.assertEqual(m["by_actor"]["rows"],[])
+        self.assertNotIn("private",json.dumps(m))
+
     def test_limit_no_partial_totals(self):
         self.task("a")
         self.task("b")
@@ -218,6 +326,12 @@ class MetricsHttpTest(unittest.TestCase):
         self.assertEqual(m["usage"]["coverage"],{"submitted_attempts":1,"with_report":1})
         self.assertEqual(m["usage"]["input_tokens"],8)
         self.assertIsNone(m["usage"]["known_usd_micros"])
+        self.assertEqual(m["by_actor"]["actor_count"],1)
+        row=m["by_actor"]["rows"][0]
+        live=self.ok("GET",base+"/overview/live",self.viewer)
+        self.assertEqual(row["actor_key"],live["workers"][0]["key"])
+        self.assertEqual(row["throughput"],{"submitted_attempts":1,"approved_attempts":1,"rework_attempts":0,"direct_completions":0})
+        self.assertEqual(row["usage"]["coverage"],{"submitted_attempts":1,"with_report":1})
         self.assertNotIn(receipt,json.dumps(m))
         self.assertEqual(self.call("GET",path,self.other)[0],403)
         self.assertEqual(self.call("GET",path)[0],401)

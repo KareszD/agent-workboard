@@ -328,7 +328,7 @@ def mutation(board,c,project,tail,method,query,body,principal,now):
             raise BoardError(400,"Provide a short explicit provider label")
         counts=tuple(body.get(k) for k in ("successful","truncated","failed"))
         if any(type(n) is not int or not 0<=n<=1000 for n in counts) or not 1<=sum(counts)<=1000:
-            raise BoardError(400,"Consultation batch must report 1Ã¢â‚¬â€œ1000 explicit outcomes")
+            raise BoardError(400,"Consultation batch must report 1â€“1000 explicit outcomes")
         source=oversight._label(body.get("source",""),"Evidence source",160)
         vals=(provider,tid,*counts,source)
         old=c.execute("SELECT provider,task_id,successful,truncated,failed,source FROM workboard_consultations WHERE project_id=? AND id=?",(project,ident)).fetchone()

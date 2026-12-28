@@ -254,7 +254,7 @@ dialog.sheet{width:100%;max-width:560px;max-height:82dvh;margin:auto auto 0;bord
 .onboarding li{counter-increment:onboard;display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0;padding:12px;border-radius:10px;background:var(--surface-2)}
 .onboarding li strong{display:flex;align-items:center;gap:8px}
 .onboarding li strong::before{content:counter(onboard);width:24px;height:24px;display:grid;place-items:center;flex:none;border-radius:50%;background:var(--accent-soft);color:var(--accent);font-size:12px}
-.onboarding li.complete strong::before{content:"âœ“";background:var(--accent);color:var(--on-accent)}
+.onboarding li.complete strong::before{content:"✓";background:var(--accent);color:var(--on-accent)}
 .onboarding li span{font-size:13px;color:var(--muted);flex:1}
 .overview-kpis{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:1px;margin-bottom:14px;border:1px solid var(--line);border-radius:var(--radius);background:var(--line);overflow:hidden}
 .overview-kpi{display:flex;flex-direction:column;justify-content:space-between;gap:4px;min-width:0;padding:11px 12px;background:var(--surface)}

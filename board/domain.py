@@ -114,7 +114,7 @@ def _id(value: Any, label: str = "task id") -> str:
 
 def _slug(value: Any) -> str:
     if not isinstance(value, str) or not _SLUG.fullmatch(value):
-        raise BoardError(400, "Project id must be a lowercase slug, 1â€“64 characters")
+        raise BoardError(400, "Project id must be a lowercase slug, 1–64 characters")
     return value
 
 

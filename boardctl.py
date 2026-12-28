@@ -725,7 +725,7 @@ def oversight_cli(args, c):
         steps=[]
         for a,o,n in args.step:
             if a not in ACTIONS or o not in OUTCOMES or not re.fullmatch("[1-9][0-9]{0,3}",n) or int(n)>1000:
-                raise BoardError("Invalid execution step; use published action/outcome and count 1Ã¢â‚¬â€œ1000.",exit_code=2)
+                raise BoardError("Invalid execution step; use published action/outcome and count 1â€“1000.",exit_code=2)
             steps.append({"action":a,"outcome":o,"count":int(n)})
         return request("POST","/execution"+task,{**fence,"report_id":args.report_id,"steps":steps})
     if action == "usage-report":

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.8
+
+- Show measured per-agent activity in Mission control: submitted attempts, independent decisions, direct completions, matched work/review wait, and reported token/cost coverage. Filter the existing activity timeline by agent without extra telemetry or model calls. Missing usage remains unknown; reported usage is not verified billing.
+- Let explicitly opted-in local stdio MCP agents inspect the current project completion policy and complete their own eligible claim or selected non-active tasks only when the owner has enabled the relevant policy. Preserve strict review by default, lease/runner checks, atomic task selection, and existing hosted/HTTP grants; no automatic privilege changes.
+- Distinguish direct completion and completion-policy events in the compact activity feed. This update adds no database tables and does not change existing project completion policies.
+
 ## 0.5.7
 
 - Make human approval notes optional. Add explicit project completion policies: required review (the compatible default), own active claims, or project-scoped agents may mark tasks Done.

@@ -66,19 +66,36 @@ class GitDeliveryTest(unittest.TestCase):
             with error:
                 return error.code,json.loads(error.read())
 
+    def reject_before_body(self, payload, expected, reason, *, path=W, headers=()):
+        # These routes reject on the path/header/mapping, deliberately before
+        # reading the body. Sending a full rejected payload races TCP close
+        # with unread bytes on Windows (WinError 10053 before status). Send
+        # authentic signed headers and the full declared nonzero length, but
+        # withhold the body. Require the exact status and actual JSON response;
+        # if rejection moves behind body consumption, this times out instead.
+        raw=payload if isinstance(payload,bytes) else json.dumps(payload,separators=(",",":")).encode()
+        conn=self.partial(raw,headers=headers,path=path)
+        try:
+            response=conn.getresponse()
+            self.assertEqual(expected,response.status)
+            self.assertEqual({"error":reason},json.loads(response.read()))
+        finally:
+            conn.close()
+
     def test_default_disabled_and_hmac_before_json_parsing(self):
-        self.assertEqual(401,self.send(self.workflow())[0])
+        self.reject_before_body(self.workflow(),401,"Webhook authentication failed")
         self.assertEqual([],self.ok("GET",G,self.viewer)["configured_repositories"])
         self.configure()
         self.assertEqual(401,self.send(b'{bad',secret="99"*32)[0])
         self.assertEqual(400,self.send(b'{"a":1,"a":2}')[0])
         self.assertEqual(401,self.send(self.workflow(),secret="99"*32)[0])
         self.assertEqual(400,self.send(self.workflow(),kind="check_run")[0])
-        self.assertEqual(400,self.send(self.workflow(),path=W+"/")[0])
-        self.assertEqual(400,self.send(self.workflow(),path=W+"?x=1")[0])
-        self.assertEqual(400,self.send(self.workflow(),headers={"Authorization":"Bearer dummy"})[0])
-        self.assertEqual(400,self.send(self.workflow(),headers={"Cookie":"ambient=dummy"})[0])
+        self.reject_before_body(self.workflow(),400,"Webhook target must be canonical",path=W+"/")
+        self.reject_before_body(self.workflow(),400,"Webhook target must be canonical",path=W+"?x=1")
+        self.reject_before_body(self.workflow(),400,"Webhook requires a direct unencoded signed delivery",headers=(("Authorization","Bearer dummy"),))
+        self.reject_before_body(self.workflow(),400,"Webhook requires a direct unencoded signed delivery",headers=(("Cookie","ambient=dummy"),))
         self.assertEqual(0,len(self.ok("GET",G,self.admin)["events"]))
+        self.assertEqual("ok",self.ok("GET","/health",None)["status"])
 
     def test_ping_duplicate_headers_and_body_limit(self):
         self.configure()
@@ -98,8 +115,11 @@ class GitDeliveryTest(unittest.TestCase):
             conn.putheader("X-Hub-Signature-256","sha256="+digest)
             conn.putheader("X-GitHub-Delivery",str(uuid.uuid4()))
             conn.putheader("X-GitHub-Event","workflow_run")
-            conn.endheaders(raw)
-            self.assertEqual(400,conn.getresponse().status)
+            # Duplicate signature is rejected before receiving the declared body.
+            conn.endheaders()
+            response=conn.getresponse()
+            self.assertEqual(400,response.status)
+            self.assertEqual({"error":"Missing or ambiguous webhook header"},json.loads(response.read()))
         finally:
             conn.close()
         # Prove rejection from oversized Content-Length before any body is
@@ -122,9 +142,9 @@ class GitDeliveryTest(unittest.TestCase):
         self.assertEqual("ok",self.ok("GET","/health",None)["status"])
         self.assertEqual(1,len(self.ok("GET",G,self.viewer)["events"]))
 
-    def partial(self,raw,secret=SECRET,headers=(),initial=b""):
+    def partial(self,raw,secret=SECRET,headers=(),initial=b"",*,path=W):
         conn=http.client.HTTPConnection("127.0.0.1",self.server.server_port,timeout=5)
-        conn.putrequest("POST","/api/v1"+W)
+        conn.putrequest("POST","/api/v1"+path)
         conn.putheader("Content-Type","application/json")
         conn.putheader("Content-Length",str(len(raw)))
         conn.putheader("X-Hub-Signature-256","sha256="+hmac.new(secret.encode("ascii"),raw,hashlib.sha256).hexdigest())
@@ -227,7 +247,7 @@ class GitDeliveryTest(unittest.TestCase):
             now=time.monotonic()
             self.assertEqual("ok",self.ok("GET","/health",None)["status"])
             self.assertLess(time.monotonic()-now,2)
-            self.assertEqual(429,self.send(self.workflow())[0])
+            self.reject_before_body(self.workflow(),429,"Webhook intake capacity reached; retry later")
             self.assertEqual([],self.ok("GET",G,self.viewer)["events"])
         finally:
             for conn in held:conn.close()
@@ -363,11 +383,11 @@ class GitDeliveryTest(unittest.TestCase):
         invalid={"demo":[{"alias":"a-repo","repository_id":1,"full_name":"Fixture/A","secret":SECRET}],
                  "other":[{"alias":"b-repo","repository_id":2,"full_name":"Fixture/B","secret":SECRET}]}
         self.configure(invalid)
-        self.assertEqual(503,self.send(self.workflow())[0])
+        self.reject_before_body(self.workflow(),503,"Webhook configuration unavailable")
         self.configure()
         if os.name!="nt":
             path.chmod(0o644)
-            self.assertEqual(503,self.send(self.workflow())[0])
+            self.reject_before_body(self.workflow(),503,"Webhook configuration unavailable")
             path.chmod(0o600)
         self.assertEqual(200,self.send(self.workflow())[0])
 

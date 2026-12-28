@@ -578,10 +578,11 @@ function renderOverview(){
   const head=heading('Overview','What needs you now, and how delivery is going.',button('Follow agents','data-view-link="mission"')+button('Work queue','data-view-link="board"')+button('Refresh overview','data-overview="refresh"'));
   if(!o)return head+(scope&&overviewState.error?empty('Overview unavailable',overviewState.error,button('Retry','data-overview="refresh"','button primary'),true):'<div class="panel loading-panel" role="status">Loading the project overview.</div>');
   const s=obj(o.project_status),c=obj(o.contributions),w=obj(o.workers),f=obj(o.flow),q=obj(o.consultations),manage=o.can_manage&&!updateLocked();
-  // With task rows in hand, count the way the work queue does; otherwise say these are stored statuses.
-  const rows=overviewState.attention,inLane=name=>rows.filter(t=>lane(t)===name).length;
-  const states=[['review','Awaiting review',s.by_status?.review],['playtest','Needs playtest',s.by_status?.playtest],['blocked',rows?'Blocked':'Marked blocked',rows?inLane('blocked'):s.by_status?.blocked],['stale','Expired leases',s.stale_leases],['active','Active leases',s.active_leases],['ready',rows?'Ready':'Queued',rows?inLane('ready'):s.by_status?.ready],['done','Done',s.by_status?.done],['total','All tasks',s.total]];
-  const cards='<div class="overview-kpis" role="group" aria-label="Project totals">'+states.map(([key,label,n])=>'<article class="overview-kpi '+key+(overviewCount(n)?' has-count':'')+'"'+(key==='ready'&&!rows?' title="Some may still wait on dependencies or an owner hold."':'')+'><span>'+h(label)+'</span><strong>'+overviewCount(n)+'</strong></article>').join('')+'</div>';
+  // With the complete task set in hand, count the way the work queue does; a
+  // filtered or partial list falls back to stored statuses so totals still add up.
+  const rows=overviewState.attention,complete=!!rows&&overviewCount(s.total)===rows.length,inLane=name=>rows.filter(t=>lane(t)===name).length;
+  const states=[['review','Awaiting review',s.by_status?.review],['playtest','Needs playtest',s.by_status?.playtest],['blocked',complete?'Blocked':'Marked blocked',complete?inLane('blocked'):s.by_status?.blocked],['stale','Expired leases',s.stale_leases],['active','Active leases',s.active_leases],['ready',complete?'Ready':'Queued',complete?inLane('ready'):s.by_status?.ready],['done','Done',s.by_status?.done],['total','All tasks',s.total]];
+  const cards='<div class="overview-kpis" role="group" aria-label="Project totals">'+states.map(([key,label,n])=>'<article class="overview-kpi '+key+(overviewCount(n)?' has-count':'')+'"'+(key==='ready'&&!complete?' title="Some may still wait on dependencies or an owner hold."':'')+'><span>'+h(label)+'</span><strong>'+overviewCount(n)+'</strong></article>').join('')+'</div>';
 
   const workerRows=arr(w.items),busy=workerRows.filter(r=>overviewCount(r.active_count)||overviewCount(r.stale_count)),quiet=workerRows.filter(r=>!busy.includes(r));
   const names=status=>quiet.filter(r=>r.status===status).map(r=>r.label).join(', ');

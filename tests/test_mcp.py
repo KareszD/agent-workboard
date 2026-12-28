@@ -81,10 +81,12 @@ class McpTests(unittest.TestCase):
         env.update(extra or {})
         return env
 
-    def rpc(self, token, messages, *, write=False, project="demo", extra=None):
+    def rpc(self, token, messages, *, write=False, complete=False, project="demo", extra=None):
         argv = [sys.executable, "-I", "-B", str(SCRIPT)]
         if write:
             argv.append("--allow-write")
+        if complete:
+            argv.append("--allow-complete")
         serialized = "\n".join(m if isinstance(m, str) else json.dumps(m) for m in messages) + "\n"
         p = subprocess.run(argv, env=self.env(token, project, extra), cwd=self.root, input=serialized,
                            capture_output=True, text=True, encoding="utf-8", timeout=35)
@@ -268,6 +270,156 @@ class McpTests(unittest.TestCase):
         self.assertEqual(self.show(task)["status"], "review")
         self.assertEqual(self.show(other)["status"], "ready")
         self.assertNotIn(lease, json.dumps(results))
+
+    def test_local_direct_claim_requires_two_optins_policy_and_exact_receipt(self):
+        token=self.agent["token"]
+        c=boardctl.Client(self.url,token,"demo")
+        task,other=self.add(),self.add()
+        rec=c.request("POST","/projects/demo/tasks/"+task+"/claim",{})[0]
+        lease=rec["lease_id"]
+        extra={"BOARD_TASK_ID":task,"BOARD_LEASE":lease}
+        claim={"task_id":task,"confirm":True,"request_id":"direct-own"}
+        ask=lambda ident,name,args=None:call(ident,name,args,modern=True)
+        list_tools=req(1,"tools/list",{"_meta":META})
+        names=lambda res:{x["name"] for x in res["result"]["tools"]}
+        # Existing write consent by itself does not grant these tools.
+        first=self.rpc(token,[list_tools,ask(2,"workboard_complete_claim",claim)],write=True,extra=extra)
+        self.assertNotIn("workboard_complete_claim",names(first[0]))
+        self.assertNotIn("workboard_complete_tasks",names(first[0]))
+        self.assertTrue(first[1]["result"]["isError"])
+        bad=subprocess.run([sys.executable,"-I","-B",str(SCRIPT),"--allow-complete"],
+                           env=self.env(token,extra=extra),cwd=self.root,input="",capture_output=True,text=True,timeout=10)
+        self.assertEqual(bad.returncode,2)
+        self.assertNotIn(token,bad.stderr+bad.stdout)
+        self.assertNotIn(lease,bad.stderr+bad.stdout)
+        # Project default remains strict even after local opt-in.
+        strict=self.rpc(token,[list_tools,ask(2,"workboard_context"),ask(3,"workboard_complete_claim",{**claim,"request_id":"strict-denial"})],
+                        write=True,complete=True,extra=extra)
+        self.assertIn("workboard_complete_claim",names(strict[0]))
+        self.assertIn("workboard_complete_tasks",names(strict[0]))
+        self.assertEqual(payload(strict[1])["completion_policy"],"review_required")
+        self.assertTrue(strict[2]["result"]["isError"])
+        self.assertEqual(self.show(task)["status"],"in_progress")
+        self.a.request("PATCH","/projects/demo/completion-policy",{"mode":"own_claims"})
+        # The holder cannot supply another receipt/task/runner/override via a tool.
+        failures=[ask(3,"workboard_complete_claim",{**claim,"task_id":other}),
+                  ask(4,"workboard_complete_claim",{**claim,"lease_id":lease}),
+                  ask(5,"workboard_complete_claim",{**claim,"confirm":False}),
+                  ask(6,"workboard_complete_claim",{**claim,"note":"A"*43}),
+                  ask(7,"workboard_complete_claim",{**claim,"project":"other"}),
+                  ask(8,"workboard_complete_claim",{**claim,"override_holds":True}),
+                  ask(9,"workboard_complete_tasks",{"task_ids":[other],"confirm":True,"request_id":"own-bulk"})]
+        failed=self.rpc(token,failures,write=True,complete=True,extra=extra)
+        self.assertTrue(all(x["result"]["isError"] for x in failed))
+        fake=self.rpc(token,[ask(10,"workboard_complete_claim",{**claim,"request_id":"incorrect-receipt"})],write=True,complete=True,
+                      extra={**extra,"BOARD_LEASE":"A"*43})
+        self.assertTrue(fake[0]["result"]["isError"])
+        for person in (self.viewer["token"],self.issue("fixture-owner","owner")["token"],self.other["token"]):
+            denied=self.rpc(person,[ask(11,"workboard_complete_claim",claim)],write=True,complete=True,extra=extra)
+            self.assertTrue(denied[0]["result"]["isError"])
+        self.assertEqual(self.show(task)["status"],"in_progress")
+        self.assertEqual(self.show(other)["status"],"ready")
+        # Actual lease, blank note and idempotent retry: one direct event, never approval.
+        done=self.rpc(token,[ask(12,"workboard_context"),ask(13,"workboard_complete_claim",claim),
+                            ask(14,"workboard_complete_claim",claim),
+                            ask(15,"workboard_complete_claim",{**claim,"request_id":"expired-new"}),
+                            ask(16,"workboard_get_task",{"task_id":task}),
+                            ask(17,"workboard_list_tasks",{"status":"done"}),ask(18,"workboard_event_feed",{"since":0})],
+                      write=True,complete=True,extra=extra)
+        self.assertEqual(payload(done[0])["completion_policy"],"own_claims")
+        expected={"task_id":task,"status":"done","completion_method":"agent_claimed","independent_review":False,"request_id":"direct-own"}
+        self.assertEqual(payload(done[1]),expected)
+        self.assertEqual(payload(done[2]),expected)
+        self.assertTrue(done[3]["result"]["isError"])
+        for card in (payload(done[4])["task"],payload(done[5])["tasks"][0]):
+            self.assertEqual(card["direct_completion"]["method"],"agent_claimed")
+            self.assertIs(card["direct_completion"]["independent_review"],False)
+            self.assertNotIn("note",card["direct_completion"])
+        events=payload(done[6])["events"]
+        self.assertEqual([x["task_id"] for x in events if x["type"]=="completed_direct"],[task])
+        self.assertEqual(len([x for x in events if x["type"]=="completion_policy_changed"]),1)
+        self.assertNotIn("approved",[x["type"] for x in events])
+        self.assertTrue(all(set(e)<={"id","type","task_id","at"} for e in events))
+        self.assertIsNone(self.show(task)["review_evidence"])
+        self.assertIsNone(self.show(task)["claim"])
+        self.assertEqual(self.show(task)["direct_completion"]["note"],"")
+
+    def test_local_project_completion_atomic_nonactive_explicit_selection(self):
+        token=self.agent["token"]
+        c=boardctl.Client(self.url,token,"demo")
+        self.a.request("PATCH","/projects/demo/completion-policy",{"mode":"project_agents"})
+        def add(title,**kw):
+            return self.a.request("POST","/projects/demo/tasks",{"title":title,**kw})[0]["task"]["id"]
+        first=add("Prerequisite");second=add("Dependent",depends_on=[first]);held=add("Held",owner_hold=True);active=add("Active")
+        rec=c.request("POST","/projects/demo/tasks/"+active+"/claim",{})[0]
+        base={"task_ids":[second,first],"confirm":True,"request_id":"project-completion"}
+        ask=lambda i,**kw:call(i,"workboard_complete_tasks",{**base,**kw},modern=True)
+        reject=lambda i,**kw:ask(i,request_id="rejected-"+str(i),**kw)
+        result=self.rpc(token,[req(1,"tools/list",{"_meta":META}),
+                    reject(2,task_ids=[second]),reject(3,task_ids=[first,second,held]),
+                    reject(4,task_ids=[first,active]),reject(5,task_ids=[first,first]),
+                    reject(6,task_ids=[]),reject(7,override_active=True),reject(8,runner_id="another"),
+                    reject(9,note=self.agent["token"]),reject(10,task_ids=[first,"T-999999"]),
+                    reject(11,project="other")],write=True,complete=True)
+        names={x["name"] for x in result[0]["result"]["tools"]}
+        self.assertIn("workboard_complete_tasks",names)
+        self.assertNotIn("workboard_complete_claim",names)
+        self.assertTrue(all(x["result"]["isError"] for x in result[1:]))
+        self.assertEqual([self.show(x)["status"] for x in (first,second,held,active)],
+                         ["ready","ready","ready","in_progress"])
+        self.assertEqual(self.show(held)["owner_hold"],True)
+        result=self.rpc(token,[ask(12),ask(13),ask(14,note="conflicting retry"),
+                               ask(15,request_id="nothing-new")],write=True,complete=True)
+        expected={"completed":[first,second],"already_done":[],"count":2,"new_completion_method":"agent_project",
+                  "new_independent_review":False,"request_id":"project-completion"}
+        self.assertEqual(payload(result[0]),expected)
+        self.assertEqual(payload(result[1]),expected)
+        self.assertTrue(result[2]["result"]["isError"])
+        self.assertEqual(payload(result[3])["completed"],[])
+        self.assertEqual(set(payload(result[3])["already_done"]),{first,second})
+        for x in (first,second):
+            card=self.show(x)
+            self.assertEqual(card["direct_completion"]["method"],"agent_project")
+            self.assertIsNone(card["review_evidence"])
+        self.assertEqual(self.show(active)["status"],"in_progress")
+        self.assertEqual(self.show(held)["owner_hold"],True)
+        # Policy changes apply on the next call, never a cached local permission.
+        self.a.request("PATCH","/projects/demo/completion-policy",{"mode":"review_required"})
+        fresh=add("Fresh task after strict policy restored")
+        result=self.rpc(token,[ask(16,task_ids=[fresh],request_id="no-longer-allowed")],write=True,complete=True)
+        self.assertTrue(result[0]["result"]["isError"])
+        self.assertEqual(self.show(fresh)["status"],"ready")
+        events=self.a.request("GET","/projects/demo/events",params={"limit":100})[0]["events"]
+        self.assertEqual({e["task_id"] for e in events if e["type"]=="completed_direct"},{first,second})
+        self.assertEqual(len([e for e in events if e["type"]=="completed_direct"]),2)
+        self.assertFalse(any(e["type"]=="approved" for e in events))
+        self.assertNotIn(rec["lease_id"],json.dumps(result))
+
+    def test_direct_completion_registered_runner_fence(self):
+        token=self.agent["token"]
+        c=boardctl.Client(self.url,token,"demo")
+        state=self.root/"runner-for-direct.json"
+        reg=boardctl.parser().parse_args(["runner","register","--state",str(state),"--kind","cli","--label","Direct fixture","--participate"])
+        rid=runnerclient.execute(reg,c)["runner"]["id"]
+        self.a.request("PATCH","/projects/demo/runners/"+rid,{"enabled":True})
+        self.a.request("PATCH","/projects/demo/routing",{"mode":"mixed","runner_id":None})
+        self.a.request("PATCH","/projects/demo/completion-policy",{"mode":"project_agents"})
+        task,other=self.add(),self.add()
+        rec=c.request("POST","/projects/demo/agent/claim",{"runner_id":rid})[0]
+        extra={"BOARD_TASK_ID":task,"BOARD_LEASE":rec["lease_id"]}
+        claim=call(1,"workboard_complete_claim",{"task_id":task,"confirm":True,"request_id":"runner-claim"},modern=True)
+        batch=call(2,"workboard_complete_tasks",{"task_ids":[other],"confirm":True,"request_id":"runner-batch"},modern=True)
+        denied_claim=call(3,"workboard_complete_claim",{"task_id":task,"confirm":True,"request_id":"no-runner-claim"},modern=True)
+        denied_batch=call(4,"workboard_complete_tasks",{"task_ids":[other],"confirm":True,"request_id":"no-runner-batch"},modern=True)
+        denied=self.rpc(token,[denied_claim,denied_batch],write=True,complete=True,extra=extra)
+        self.assertTrue(all(x["result"]["isError"] for x in denied))
+        self.assertEqual(self.show(task)["status"],"in_progress")
+        self.assertEqual(self.show(other)["status"],"ready")
+        result=self.rpc(token,[claim,batch],write=True,complete=True,extra={**extra,"BOARD_RUNNER_STATE":str(state)})
+        self.assertEqual(payload(result[0])["completion_method"],"agent_claimed")
+        self.assertEqual(payload(result[1])["completed"],[other])
+        self.assertEqual(self.show(task)["direct_completion"]["method"],"agent_claimed")
+        self.assertEqual(self.show(other)["direct_completion"]["method"],"agent_project")
 
     def test_malformed_and_oversized_protocol(self):
         results = self.rpc(self.agent["token"], ['{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}',

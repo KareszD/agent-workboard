@@ -48,7 +48,7 @@ The read-only tools are:
 | Tool | Purpose |
 |---|---|
 | workboard_status | Project status counts and scoped role. |
-| workboard_context | Compact queue/worker context. A Viewer receives an overview, not lease context. |
+| workboard_context | Compact queue/worker context including the current completion policy. A Viewer receives an overview, not lease context. |
 | workboard_list_tasks | Bounded, filterable page of compact task cards. |
 | workboard_get_task | One task brief, bounded notes and review/checkpoint metadata. |
 | workboard_list_messages | Task-scoped conversation page (newest by default, after/before cursor; default 5, max 10). Compact body previews and structured metadata. |
@@ -106,7 +106,36 @@ agent through MCP: use the existing boardctl claim, heartbeat and runner
 lifecycle explicitly, then pass the private receipt only to the scoped
 adapter. Restart this connection when the authorized task/lease changes.
 
-There are intentionally no tools to approve/mark Done, issue or revoke
+### Optional local direct completion
+
+The default `review_required` policy still requires a genuine review. Direct
+completion is **not** approval, independent review, test evidence or deployment.
+If the project owner/admin explicitly selects `own_claims` or `project_agents`,
+an operator may separately opt their dedicated local **Agent** stdio connection
+into direct completion by adding both `--allow-write --allow-complete`.
+Previously enabled write tools do not grant this automatically. The actual
+server permission is revalidated on every write; the compact `workboard_context`
+reports the current policy without another lookup.
+
+- `workboard_complete_claim`: mark only the exact active task and private lease
+  already configured in `BOARD_TASK_ID` and `BOARD_LEASE` Done. Keep the matching
+  registered runner state when required. An optional factual `note` may be blank.
+- `workboard_complete_tasks`: new changes require `project_agents`; atomically mark a
+  selected list of 1–1,000 unique **non-active** task IDs Done. Include unfinished
+  prerequisites; the server rejects an unresolved dependency, held task,
+  active lease, missing runner identity or workflow gate for the entire selection.
+  Already-Done IDs are reported separately, not relabeled or newly approved.
+
+Both tools require the same `confirm: true` and stable exact `request_id`. No
+lease/runner IDs, project, policy, owner override, or approval are accepted as
+arguments. Review and direct-completion receipts remain distinct; compact task
+reads identify recorded direct completion, and the event feed exposes
+`completed_direct` and `completion_policy_changed` pointers without raw details.
+These are local stdio tools only: loopback HTTP and existing hosted OAuth grants
+never expose them. To turn the local tools off, restart without `--allow-complete`;
+project policy changes independently take effect server-side.
+
+There are intentionally no tools to independently approve work, issue or revoke
 credentials, pair or approve runners, change routing, install updates, open
 URLs/files, run shell commands, launch providers, contact another person,
 or send a Dot wake. The local worker remains responsible for permissions and

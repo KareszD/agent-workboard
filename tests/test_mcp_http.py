@@ -87,6 +87,18 @@ class HttpTests(unittest.TestCase):
         self.a.request("DELETE","/tokens/"+self.agent["id"])
         self.assertEqual(self.rpc(msg,credential=token)[0],401)
 
+    def test_local_completion_does_not_extend_http_write_optin(self):
+        token=self.agent["token"]
+        self.a.request("PATCH","/projects/demo/completion-policy",{"mode":"project_agents"})
+        task=self.a.request("POST","/projects/demo/tasks",{"title":"Local only completion"})[0]["task"]["id"]
+        _,_,r=self.rpc(req(1,"tools/list",{"_meta":META}),credential=token)
+        names={x["name"] for x in r["result"]["tools"]}
+        self.assertNotIn("workboard_complete_claim",names)
+        self.assertNotIn("workboard_complete_tasks",names)
+        msg=call(2,"workboard_complete_tasks",{"task_ids":[task],"confirm":True,"request_id":"http-forbidden"},modern=True)
+        self.assertTrue(self.rpc(msg,credential=token)[2]["result"]["isError"])
+        self.assertEqual(self.a.request("GET","/projects/demo/tasks/"+task)[0]["task"]["status"],"ready")
+
     def test_modern_project_scope_and_per_request_auth(self):
         token = self.viewer["token"]
         msg = req(1,"server/discover",{"_meta":META})

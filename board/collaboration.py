@@ -55,6 +55,7 @@ SECRET=re.compile(
 EVENT_TYPES={
  "project_created","task_created","task_edited","task_routing_changed","routing_changed",
  "claimed","heartbeat","checkpoint","released","submitted","approved","rework_requested",
+ "completed_direct","completion_policy_changed",
  "lease_revoked","lease_expired","commented","runner_registered","runner_enabled","runner_disabled",
  "workflow_template_published","workflow_started","workflow_held","workflow_resumed",
  "workflow_step_reopened","workflow_gate_rework","workflow_gate_approved","task_message_posted",

@@ -292,6 +292,11 @@ fenced review actions. No note is mandatory for a human approval or direct Done.
 - CLI for non-active selected work: `python boardctl.py complete-bulk T-1 T-2`.
   `--note` is optional; `--override-active` and `--override-holds` are explicit
   owner/admin options. Do not copy lease receipts into a task or prompt.
+- Local stdio MCP Agent connections may separately opt into the same server
+  permission (`--allow-write --allow-complete`); see [local MCP direct
+  completion](integrations/mcp.md#optional-local-direct-completion). Existing
+  HTTP/hosted grants do not gain this ability. Compact context and event feed
+  report the real policy and direct-completion pointers without extra model calls.
 
 Direct completion creates a `completed_direct` event (and `direct_completion`
 metadata), preserves any previously submitted evidence, and never creates

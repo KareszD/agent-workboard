@@ -158,6 +158,33 @@ class HostedTests(unittest.TestCase):
         with self.assertRaises(boardctl.BoardError):
             boardctl.Client(self.a.base,token,"demo").request("GET","/me")
 
+    def test_local_completion_never_widens_hosted_grants(self):
+        self.a.request("PATCH","/projects/demo/completion-policy",{"mode":"project_agents"})
+        task=self.a.request("POST","/projects/demo/tasks",{"title":"Local completion only"})[0]["task"]["id"]
+        # This test is intentionally reused by the real configured-prefix
+        # fixture too. Keep exact issuer/resource/state checks in both cases.
+        resource=self.params["resource"]
+        consent=self.begin(scope=" ".join((READ,WRITE,CONVERSATION_READ,CONVERSATION_WRITE)))
+        status,body,_=self.browser("consent",{"consent_id":consent,"approve":True})
+        self.assertEqual(status,200)
+        q=parse_qs(urlsplit(body["redirect"]).query)
+        self.assertEqual(q["iss"],[resource.removesuffix("/api/v1/mcp")])
+        self.assertEqual(q["state"],[self.params["state"]])
+        status,body,_=self.exchange(q["code"][0],resource=resource)
+        self.assertEqual(status,200)
+        token=body["access_token"]
+        status,body,_=self.rpc(req(1,"tools/list",{"_meta":META}),token)
+        self.assertEqual(status,200)
+        names={x["name"] for x in body["result"]["tools"]}
+        self.assertNotIn("workboard_complete_claim",names)
+        self.assertNotIn("workboard_complete_tasks",names)
+        for name,args in (("workboard_complete_claim",{"task_id":task}),("workboard_complete_tasks",{"task_ids":[task]})):
+            status,body,headers=self.rpc(call(2,name,{**args,"confirm":True,"request_id":"hosted-forbidden"},modern=True),token)
+            self.assertEqual(status,200)
+            self.assertTrue(body["result"]["isError"])
+            self.assertNotIn("WWW-Authenticate",headers)
+        self.assertEqual(self.a.request("GET","/projects/demo/tasks/"+task)[0]["task"]["status"],"ready")
+
     def test_hosted_conversation_read_only_feed_and_rotated_discussion(self):
         import sqlite3
         from contextlib import closing

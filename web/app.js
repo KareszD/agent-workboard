@@ -30,7 +30,7 @@ const setPref=(key,val)=>{try{localStorage.setItem(key,val)}catch{}};
 let legacyTabToken=readStore('workboard.token');
 writeStore('workboard.token','');
 const views={mission:'Mission control',overview:'Overview',board:'Work queue',review:'Review inbox',workflows:'Workflows',oversight:'Oversight',agents:'Agents',activity:'Activity',setup:'Agent setup',member:'My workspace',settings:'Settings'};
-const state={me:null,session:null,health:{},projects:[],project:'',tasks:[],stats:{},workers:[],events:[],tokens:[],routing:null,profile:null,memberData:null,version:{},view:'overview',mode:getPref('workboard.mode')||((window.matchMedia&&window.matchMedia('(max-width:760px)').matches)?'list':'board'),query:'',priority:'',status:'',error:'',loading:true,selected:'',last:'',busy:false,update:{managed:false,can_install:false,state:'idle'},updateOffline:false,updateVerified:false,rollbackVerified:false,maintenancePending:false,updatePollExpired:false,updateNoticeDismissed:false,updateUnknownSince:0,updateRequestedVersion:'',updateSubmitting:false};
+const state={me:null,session:null,health:{},projects:[],project:'',tasks:[],stats:{},workers:[],events:[],tokens:[],routing:null,profile:null,memberData:null,version:{},showAllDone:false,view:'overview',mode:getPref('workboard.mode')||((window.matchMedia&&window.matchMedia('(max-width:760px)').matches)?'list':'board'),query:'',priority:'',status:'',error:'',loading:true,selected:'',last:'',busy:false,update:{managed:false,can_install:false,state:'idle'},updateOffline:false,updateVerified:false,rollbackVerified:false,maintenancePending:false,updatePollExpired:false,updateNoticeDismissed:false,updateUnknownSince:0,updateRequestedVersion:'',updateSubmitting:false};
 const copyValues=new Map();
 let toastTimer;
 let loadEpoch=0;
@@ -112,6 +112,7 @@ function reviewTotal(){
   return state.tasks.filter(t=>lane(t)==='review').length;
 }
 function renderNav(){
+  const more=$('#nav-more');if(more)more.open=!['overview','board','review','agents'].includes(state.view);
   document.querySelectorAll('[data-view],[data-nav]').forEach(v=>{if((v.dataset.view||v.dataset.nav)===state.view)v.setAttribute('aria-current','page');else v.removeAttribute('aria-current')});
   const project=currentProject(),select=$('#project-select'),signedIn=!!state.me;
   select.innerHTML=state.projects.length?state.projects.map(p=>'<option value="'+h(p.id)+'"'+(p.id===state.project?' selected':'')+'>'+h(p.name||p.id)+'</option>').join(''):'<option value="">No project</option>';
@@ -564,14 +565,18 @@ function overviewAttention(o){
 }
 function onboardingCard(o){
   if(!canManage())return '';
-  const total=overviewCount(o.project_status?.total),workers=overviewCount(o.workers?.count),approved=overviewCount(o.contributions?.approved_done);
+  const total=overviewCount(o.project_status?.total),workers=overviewCount(o.workers?.count)||(isAdmin()?agentConnections().length:0),approved=overviewCount(o.contributions?.approved_done);
   if(approved||overviewCount(o.project_status?.by_status?.done)||total&&(workers||overviewCount(o.contributions?.submitted_cards)))return '';
   const steps=[
     [total>0,'Create a task','Describe the outcome and how you will check it.',button('New task','data-action="new-task"','button primary')],
-    [workers>0,'Connect a worker','Point your agent or script at this project with its own token.',button('Open agent setup','data-view-link="setup"')],
+    [workers>0,'Connect an agent','Save a private connection and paste one short prompt into your agent.',isAdmin()&&state.project?button('Connect an agent','data-action="connect-agent"','button primary'):button('Open agent setup','data-view-link="setup"')],
     [false,'Review the first result','Read the evidence, then approve it or send it back.',button('Open review inbox','data-view-link="review"')]
   ];
   return '<section class="panel onboarding" aria-labelledby="onboarding-heading"><h2 id="onboarding-heading">Get to your first approved result</h2><p class="muted">'+steps.filter(x=>x[0]).length+' of 3 steps done.</p><ol>'+steps.map(([done,title,text,action])=>'<li class="'+(done?'complete':'')+'"><strong>'+h(title)+(done?'<span class="sr-only"> (done)</span>':'')+'</strong><span>'+h(text)+'</span>'+(done?'':action)+'</li>').join('')+'</ol></section>';
+}
+function connectBanner(){
+  if(!isAdmin()||!state.project||updateLocked()||hasConnectedAgent())return '';
+  return '<section class="panel connect-banner" aria-labelledby="connect-banner-heading"><div class="connect-banner-copy"><span class="badge review">Get started</span><h2 id="connect-banner-heading">Connect an agent to start working</h2><p>Create a connection, save it to a private file, then paste one short prompt into your agent. It picks up tasks from <strong>Work queue</strong> and sends results to <strong>Review inbox</strong> for your approval.</p></div><div class="connect-banner-actions">'+button('Connect an agent','data-action="connect-agent"','button primary')+button('How it works','data-view-link="agents"')+'</div></section>';
 }
 function renderOverview(){
   const o=overviewCurrent(),scope=overviewState.scope&&sameScope(overviewState.scope);
@@ -619,7 +624,8 @@ function renderOverview(){
   const suggestedContent=suggestions.length?'<h3 class="overview-suggestions-title">Available historical images</h3><p class="overview-note">Images attached to Done tasks. Not curated, and not a claim of reviewed approval.</p><div class="overview-progress">'+suggestions.map(p=>'<article class="overview-evidence-card" data-overview-media="'+h(p.reference)+'" data-overview-task="'+h(p.task_id)+'"><div class="overview-evidence-visual"><span>Historical image</span><div class="overview-media-preview" aria-live="polite"></div></div><div class="overview-evidence-body"><strong>'+h(p.caption)+'</strong><small>'+h(p.task_id)+'</small><div class="action-row">'+button('Open task','data-task="'+h(p.task_id)+'"')+(manage?button('Pin image','data-overview="pin-suggestion" data-id="'+h(p.reference)+'" data-task-id="'+h(p.task_id)+'"'):'')+'</div></div></article>').join('')+'</div>':'';
 
   const panel=(title,description,content,actions='',wide=false)=>overviewPanel(title,description,content,actions,wide);
-  return head+onboardingCard(o)+overviewAttention(o)+cards+'<div class="overview-layout">'+
+  const onboard=onboardingCard(o);
+  return head+onboard+(onboard?'':connectBanner())+overviewAttention(o)+cards+'<div class="overview-layout">'+
     panel('Active now','Who holds a lease.',workerContent,button('Agents','data-view-link="agents"'))+
     panel('Recent activity','Latest recorded actions.',recentContent,button('Live activity','data-view-link="mission"'))+
     panel('Delivery flow','Review actions in the last six hours.',flowContent)+
@@ -704,9 +710,14 @@ function taskTable(tasks){
   return '<div class="panel table-wrap"><table class="task-table tasks-list"><thead><tr><th scope="col">ID</th><th scope="col">Task</th><th scope="col">Priority</th><th scope="col">State</th><th scope="col">Worker</th><th scope="col">Updated</th></tr></thead><tbody>'+tasks.map(t=>'<tr><td>'+h(t.id)+'</td><td><button class="table-title" type="button" data-task="'+h(t.id)+'">'+h(t.title)+'</button></td><td>'+badge(t.priority||'P2',String(t.priority||'P2').toLowerCase())+'</td><td>'+badge(routeAwareStatus(t),lane(t))+' '+reasonChip(t)+' '+routeChip(t)+'</td><td>'+workerLabel(taskWorker(t))+'</td><td title="'+h(formatDate(t.updated_at))+'">'+h(ago(t.updated_at))+'</td></tr>').join('')+'</tbody></table></div>';
 }
 function renderBoard(){
-  const filtered=filteredTasks(),total=state.tasks.length;
-  return heading('Work queue',currentProject()?.description||'What agents can claim, what they hold, and what is stuck.',button('Agent setup','data-view-link="setup"'))+routeOverviewHtml()+renderStats()+renderToolbar()+(state.partial?'<p class="notice">Showing '+total+' retrieved tasks of '+h(state.taskTotal)+' reported by the server. Filters apply to retrieved tasks only.</p>':'')+'<p class="count-label" aria-live="polite">'+filtered.length+' of '+total+' task'+(total===1?'':'s')+'</p>'+
-    (!filtered.length?empty(total?'No matching tasks':'No tasks yet',total?'Try a different search or filter.':'Create a task with a clear outcome, then connect a worker to claim it.',total?button('Clear filters','data-action="clear-filters"','button primary'):canManage()?'<div class="action-row">'+button('Create task','data-action="new-task"','button primary')+button('Connect a worker','data-view-link="setup"')+'</div>':''):state.mode==='list'?taskTable(filtered):'<div class="board" aria-label="Task board">'+lanes.filter(([key])=>!state.status||state.status===key).map(([key,label])=>{const tasks=filtered.filter(t=>lane(t)===key);return '<section class="column" aria-label="'+h(label)+'"><header class="column-head"><span class="lane-dot '+key+'" aria-hidden="true"></span>'+h(label)+'<span class="lane-count">'+tasks.length+'</span></header><div class="cards">'+(tasks.length?tasks.map(card).join(''):'<div class="column-empty">No tasks</div>')+'</div></section>'}).join('')+'</div>');
+  const filtered=filteredTasks(),total=state.tasks.length,done=filtered.filter(t=>lane(t)==='done'),capped=!state.showAllDone&&done.length>20,doneCap=capped?done.slice(0,20):done;
+  const toggleDone=done.length>20?'<div class="column-more-wrap">'+button(state.showAllDone?'Show fewer done tasks':'Show all '+done.length+' done tasks','data-action="show-all-done"','button column-more')+'</div>':'';
+  const listTasks=capped?[...filtered.filter(t=>lane(t)!=='done'),...doneCap]:filtered;
+  const body=state.mode==='list'?taskTable(listTasks)+toggleDone:'<div class="board" aria-label="Task board">'+lanes.filter(([key])=>!state.status||state.status===key).map(([key,label])=>{const all=filtered.filter(t=>lane(t)===key),tasks=key==='done'&&capped?all.slice(0,20):all;return '<section class="column" aria-label="'+h(label)+'"><header class="column-head"><span class="lane-dot '+key+'" aria-hidden="true"></span>'+h(label)+'<span class="lane-count">'+all.length+'</span></header><div class="cards">'+(tasks.length?tasks.map(card).join(''):'<div class="column-empty">No tasks</div>')+'</div>'+(key==='done'?toggleDone:'')+'</section>'}).join('')+'</div>';
+  const emptyAction=total?button('Clear filters','data-action="clear-filters"','button primary'):canManage()?'<div class="action-row">'+button('Create task','data-action="new-task"','button primary')+(isAdmin()?button('Connect an agent','data-action="connect-agent"'):'')+'</div>':'';
+  const action=isAdmin()&&state.project?connectAgentButton('button'):button('Agent setup','data-view-link="setup"');
+  return heading('Work queue',currentProject()?.description||'Create tasks for your agents. They claim work here and send results to Review inbox.',action)+routeOverviewHtml()+renderStats()+renderToolbar()+(state.partial?'<p class="notice">Showing '+total+' retrieved tasks of '+h(state.taskTotal)+' reported by the server. Filters apply to retrieved tasks only.</p>':'')+'<p class="count-label" aria-live="polite">'+filtered.length+' of '+total+' task'+(total===1?'':'s')+'</p>'+
+    (!filtered.length?empty(total?'No matching tasks':'No tasks yet',total?'Try a different search or filter.':'Create a task with a clear outcome, then connect an agent to claim it.',emptyAction):body);
 }
 let reviewCache=null,reviewUnsupported=false;
 function reviewTask(id){return reviewCache?.project===state.project?reviewCache.tasks.find(t=>t.id===id):undefined}
@@ -738,18 +749,36 @@ function reviewCard(t){
     '<h2><button type="button" class="table-title" data-task="'+h(t.id)+'">'+h(t.title)+'</button></h2>'+submissionHtml(t)+
     '<div class="review-actions">'+(canManage()?button('Approve','data-action="approve" data-id="'+h(t.id)+'"','button primary')+button('Request rework','data-action="rework" data-id="'+h(t.id)+'"','button danger'):'')+button('Open task','data-task="'+h(t.id)+'"','button open-task')+'</div></article>';
 }
+function reviewHistoryHtml(){
+  const decisions=state.tasks.filter(t=>t.status==='done'&&t.review_evidence&&(t.review_evidence.decision||t.review_evidence.summary||t.review_evidence.submitted_by)).sort((a,b)=>String(b.updated_at||'').localeCompare(String(a.updated_at||''))).slice(0,8);
+  if(!decisions.length)return '';
+  return '<section class="review-history" aria-labelledby="review-history-heading"><div class="section-head"><div><h2 id="review-history-heading">Recent decisions</h2><p class="muted">Finished work and what you decided. Open any task to read its evidence.</p></div>'+button('Open work queue','data-view-link="board"')+'</div><div class="panel review-history-list">'+decisions.map(t=>{
+    const ev=submissionOf(t),d=obj(ev.decision),ok=d.status==='approved';
+    return '<article class="history-row"><div class="history-main"><span class="task-id">'+h(t.id)+'</span><button type="button" class="table-title" data-task="'+h(t.id)+'">'+h(t.title)+'</button><small>'+h([submittedBy(t)&&'by '+submittedBy(t),d.reviewer&&'approved by '+d.reviewer,d.at?ago(d.at):ago(t.updated_at)].filter(Boolean).join(' · '))+'</small></div><div class="history-side">'+badge(ok?'Approved':'Done',ok?'done':'')+button('Open','data-task="'+h(t.id)+'"')+'</div></article>';
+  }).join('')+'</div></section>';
+}
 function renderReview(){
   const tasks=reviewTasks(),gates=state.tasks.filter(t=>t.workflow?.role==='gate'&&t.status==='ready'&&!t.workflow.held&&arr(t.depends_on).every(id=>taskById(id)?.status==='done'));
   const workflowTasks=tasks.filter(t=>t.workflow),ordinary=tasks.filter(t=>!t.workflow);
-  return heading('Review inbox','Oldest submissions first. Approve finished work, or send it back with a reason.')+
+  return heading('Review inbox','Everything your agents submit lands here. Approve it, or send it back with a reason.')+
     (gates.length?'<section class="wf-review-section"><h2>Owner gates · '+gates.length+'</h2>'+gates.map(t=>'<article class="wf-step-row"><div><h3>'+h(t.title)+'</h3>'+badge('Attempt '+t.workflow.attempt)+badge('Prerequisites approved','ready')+'<p class="muted">Open the run to verify gate eligibility and decide.</p></div><div class="wf-step-actions">'+wfButton('Inspect gate','run','data-id="'+h(t.workflow.run_id)+'"')+'</div></article>').join('')+'</section>':'')+
     (workflowTasks.length?'<section class="wf-review-section"><h2>Workflow submissions · '+workflowTasks.length+'</h2>'+workflowTasks.map(t=>'<article class="wf-step-row"><div><h3>'+h(t.title)+'</h3><div class="detail-tags">'+badge('Attempt '+t.workflow.attempt)+badge('Submission '+t.workflow.submission_id)+badge(t.workflow.can_approve?'Eligible reviewer':canManage()?'Separate reviewer required':'Read-only',t.workflow.can_approve?'ready':'')+'</div><p class="muted">'+h([submittedBy(t)&&'Submitted by '+submittedBy(t),waiting(submittedAt(t))].filter(Boolean).join(' · '))+'</p></div><div class="wf-step-actions">'+button('Inspect evidence','data-task="'+h(t.id)+'"')+'</div></article>').join('')+'</section>':'')+
-    (ordinary.length?'<div class="review-list">'+ordinary.map(reviewCard).join('')+'</div>':!workflowTasks.length&&!gates.length?empty('Nothing awaits review','Submitted work and eligible owner gates appear here. Nothing is approved automatically.','<div class="action-row">'+button('Go to work queue','data-view-link="board"','button primary')+button('See who is working','data-view-link="agents"')+'</div>'):'');
+    (ordinary.length?'<div class="review-list">'+ordinary.map(reviewCard).join('')+'</div>':!workflowTasks.length&&!gates.length?empty('Nothing awaits review','When an agent submits work, its summary and evidence appear here for your decision.','<div class="action-row">'+button('Go to work queue','data-view-link="board"','button primary')+(isAdmin()?button('Connect an agent','data-action="connect-agent"'):'')+button('See who is working','data-view-link="agents"')+'</div>'):'')+reviewHistoryHtml();
+}
+function agentTokenRows(){
+  const conns=isAdmin()?agentConnections():[],workers=state.workers,names=new Set(workers.map(w=>String(w.name||w.worker||'').toLowerCase()));
+  if(!conns.length)return '';
+  return '<section class="agent-connections" aria-labelledby="agent-connections-heading"><div class="section-head"><div><h2 id="agent-connections-heading">Agent connections</h2><p class="muted">Tokens you created here. Revoke one any time.</p></div><span class="muted">'+h(plural(conns.length,'connection'))+'</span></div><div class="connection-list">'+conns.map(t=>{const seen=names.has(String(t.name||'').toLowerCase());return '<article class="panel connection-row"><span class="worker-label">'+avatar(t.name||'A')+'<span><strong>'+h(t.name||t.id)+'</strong><small>'+h('Connected '+formatDate(t.created_at))+'</small></span></span>'+badge(seen?'Active':'Waiting for first task',seen?'active':'')+button('Revoke','data-token="'+h(t.id)+'" data-action="revoke-token"','button danger')+'</article>'}).join('')+'</div></section>';
 }
 function renderAgents(){
-  const workers=state.workers;
-  return heading('Agents','Who holds what. Only an unexpired lease counts as active work.',button('Manage connections','data-view-link="settings"'))+routeOverviewHtml()+
-    (workers.length?'<div class="agent-grid">'+workers.map(w=>{
+  const workers=state.workers,conns=isAdmin()?agentConnections():[],hasAny=workers.length||conns.length;
+  const action=isAdmin()&&state.project?connectAgentButton():canManage()&&state.project?button('Open My workspace','data-view-link="member"','button primary'):'';
+  const intro=heading('Agents','Connect an agent, see what it is working on, and review results in Review inbox.',action);
+  if(!hasAny){
+    return intro+'<section class="panel empty agent-empty"><div class="empty-symbol" aria-hidden="true">+</div><h2>Connect your first agent</h2><p>Create a connection, save it to a private file, and paste one short prompt into your agent. It will claim tasks from Work queue and submit evidence for you to review.</p>'+(isAdmin()&&state.project?button('Connect an agent','data-action="connect-agent"','button primary'):canManage()&&state.project?button('Open My workspace','data-view-link="member"','button primary'):'')+'</section>';
+  }
+  const callout=isAdmin()&&state.project&&!conns.length?'<section class="panel connect-banner" aria-labelledby="agents-connect-heading"><div class="connect-banner-copy"><h2 id="agents-connect-heading">Connect an agent</h2><p>Create a private connection and paste one short prompt into your agent. It picks up tasks from Work queue and sends results to Review inbox.</p></div><div class="connect-banner-actions">'+button('Connect an agent','data-action="connect-agent"','button primary')+'</div></section>':'';
+  const grid=workers.length?'<div class="agent-grid">'+workers.map(w=>{
       const name=w.name||w.worker||w.agent||'Unknown worker',claims=arr(w.claims||w.tasks),idOf=c=>c.task_id||c.task?.id||(typeof c.task==='string'?c.task:'');
       const ids=unique([...arr(w.active_tasks),...claims.map(idOf),w.task_id||w.current_task].filter(Boolean).map(String));
       const leases=ids.map(id=>{const task=taskById(id),claim=claims.find(c=>String(idOf(c))===id);return {id,task,expiry:task?.claim?.lease_expires||claim?.lease_expires||(id===String(w.task_id||w.current_task)?w.lease_expires:'')}});
@@ -757,7 +786,8 @@ function renderAgents(){
       const heartbeat=claims[0]?.heartbeat||w.heartbeat||w.last_seen;
       return '<article class="panel agent-card"><div class="agent-top"><span class="worker-label">'+avatar(name)+'<span><span class="agent-name">'+h(name)+'</span><span class="agent-info">'+h(heartbeat?'Heartbeat '+ago(heartbeat):'Heartbeat not reported')+'</span></span></span>'+badge(live?plural(leases.length,'active lease'):expired?'Expired lease':'No active lease',live?'active':expired?'blocked':'')+'</div>'+
         (leases.length?leases.map(x=>'<div class="agent-task"><div><strong>'+h(x.id+(x.task?' · '+x.task.title:''))+'</strong><span class="agent-info">'+h(leaseText(x.expiry))+'</span></div>'+(x.task?button('Open','data-task="'+h(x.id)+'" aria-label="Open '+h(x.id)+'"'):'')+'</div>').join(''):'<div class="agent-task"><span class="agent-info">No current task</span></div>')+'</article>';
-    }).join('')+'</div>':empty('No agents have claimed work','Workers appear here once they claim an eligible task using the API or CLI.',button('Agent setup','data-view-link="setup"','button primary')));
+    }).join('')+'</div>':'<section class="panel empty"><h2>No work claimed yet</h2><p>Your connected agent appears here after it claims a task from Work queue.</p></section>';
+  return intro+callout+agentTokenRows()+grid;
 }
 function eventDetail(raw){
   if(!raw||typeof raw!=='object'||Array.isArray(raw))return evidenceItems(raw).join(' · ');
@@ -827,7 +857,9 @@ function renderSetup(setupDetails=new Set()){
     ['Or submit for review','python boardctl.py hook review T-1 --summary "Actual change" --evidence "Actual verification or limitation"','setup-hook-review']
   ].map(([label,command,key])=>'<p class="micro-label">'+h(label)+'</p>'+codeBlock(command,key)).join('');
   const tokenRows=state.tokens.map(t=>'<tr><td>'+h(t.name||t.id)+'</td><td>'+badge(t.role||'unknown')+'</td><td>'+h(t.project||'All projects')+'</td><td>'+h(formatDate(t.created_at))+'</td><td>'+badge(t.revoked_at?'Revoked':'Active',t.revoked_at?'':'ready')+'</td><td>'+(t.revoked_at?'<span class="muted">Access removed</span>':button('Revoke','data-token="'+h(t.id)+'" data-action="revoke-token"','button danger'))+'</td></tr>').join('');
-  return heading('Connect your agents','Three steps from an empty project to a working agent. Any runtime that can run a command works.')+
+  const conns=isAdmin()?agentConnections():[];
+  const connectPanel=isAdmin()&&state.project?'<article class="panel panel-padded connect-panel" aria-labelledby="connect-panel-heading"><div class="panel-heading"><div><h2 id="connect-panel-heading">Connect an agent in two steps</h2><p class="muted">Create a connection, save it to a private file once, then paste one short prompt into your agent.</p></div>'+button('Connect an agent','data-action="connect-agent"','button primary')+'</div><div class="connect-mini-flow"><span><strong>1</strong> Create a connection</span><span><strong>2</strong> Run the save command once</span><span><strong>3</strong> Paste the prompt into your agent</span><span><strong>4</strong> Review results in Review inbox</span></div><p class="help muted">'+(conns.length?h(plural(conns.length,'agent connection'))+' ready.':'No agents connected yet.')+' The reference sections below cover manual pairing, hooks, T3 Code and advanced tokens.</p></article>':'';
+  return heading('Connect your agents','Use Connect an agent for the quick path, or the reference below for manual setups and advanced options.')+connectPanel+
     '<div class="setup-stack"><div class="setup-grid">'+
     '<article class="panel panel-padded"><h2>Quickstart</h2>'+
     '<div class="setup-step"><div class="step-number">1</div><div class="step-body"><h3>Get a token for the worker</h3><p>Pair the machine from My workspace so it has its own scoped credential. Keep tokens and lease IDs out of the repository. A Viewer cannot claim work.</p></div></div>'+
@@ -885,8 +917,10 @@ function routeSettingsNotice(data){
 }
 function routeOverviewHtml(){
   const data=routeData(),policy=data?.policy;if(!policy)return '';
-  const count=arr(data.runners).filter(r=>r.status==='ready'&&!r.active_task_id).length,target=policy.mode==='pinned'?routeRunner(policy.runner_id):null;
-  return '<div class="board-routing-summary"><div><strong>'+h(routeModeLabel(policy.mode))+'</strong><span>'+h(policy.mode==='pinned'?routingTarget(policy)+(target&&target.status==='ready'&&!target.active_task_id?' · Available':' · Waiting') : count+' ready connection'+(count===1?'':'s')+(policy.mode==='manual'?' · Direct claims only':''))+'</span></div>'+button('Routing &amp; connections','data-view-link="settings"')+'</div>';
+  const runners=arr(data.runners),count=runners.filter(r=>r.status==='ready'&&!r.active_task_id).length,target=policy.mode==='pinned'?routeRunner(policy.runner_id):null;
+  // Manual routing with no registered connections is the default; keep it out of prime space.
+  if(policy.mode==='manual'&&!runners.length)return '';
+  return '<div class="board-routing-summary"><div><strong>'+h(routeModeLabel(policy.mode))+'</strong><span>'+h(policy.mode==='pinned'?routingTarget(policy)+(target&&target.status==='ready'&&!target.active_task_id?' · Available':' · Waiting'):count+' ready connection'+(count===1?'':'s')+(policy.mode==='manual'?' · Direct claims only':''))+'</span></div>'+button('Routing &amp; connections','data-view-link="settings"')+'</div>';
 }
 function renderProjectRouting(){
   const data=routeData(),policy=data?.policy,rows=arr(data?.runners),ready=rows.filter(r=>r.status==='ready'&&!r.active_task_id).length,pending=rows.filter(r=>r.status==='pending').length;
@@ -1145,7 +1179,7 @@ function renderSettings(setupDetails=new Set()){
   return heading('Settings',project?'Configure routing, connections and your browser for '+(project.name||project.id)+'.':'Manage project connections and your browser.')+
     '<nav class="settings-jump" aria-label="Settings sections">'+(project?button('Project routing','data-settings-jump="settings-routing"')+button('Connections','data-settings-jump="settings-connections"')+button('Connect a machine','data-settings-jump="settings-runner-setup"'):'')+button('Account','data-settings-jump="settings-account"')+button('My workspace','data-view-link="member"')+(project?ovButton('Claim budgets','section','data-section="budgets"')+ovButton('Capabilities','section','data-section="runners"'):'')+'</nav><div class="settings-sections">'+routeSection+connectionSection+(project?renderRunnerSetup(setupDetails):'')+renderAccountSettings()+'</div>';
 }
-function clearReveal(){for(const key of ['reveal-token','invite-instructions','invite-signin','reveal-pair-code','pair-instructions','pair-redeem-command'])copyValues.delete(key)}
+function clearReveal(){for(const key of ['reveal-token','invite-instructions','invite-signin','reveal-pair-code','pair-instructions','pair-redeem-command','connect-env-ps','connect-env-sh','connect-prompt'])copyValues.delete(key)}
 function setModal(body){const el=$('#modal');clearReveal();modalEpoch++;$('#modal-body').innerHTML=body;if(!el.open)el.showModal()}
 function closeModal(){if(mintBusy||authBusy)return;chatActors=null;modalEpoch++;clearReveal();$('#modal-body').innerHTML='';if($('#modal').open)$('#modal').close()}
 function modalHeader(title,closable=true){return '<header class="modal-head"><h2 id="modal-heading">'+h(title)+'</h2>'+(closable?button(icon('close'),'data-action="close-modal" aria-label="Close dialog"','icon-btn'):'')+'</header>'}
@@ -1265,6 +1299,28 @@ function inviteModal(){
     field('project','Project',state.project,{options:projects,required:true,help:'This member receives access to this project only.'})+
     '<fieldset class="invite-roles"><legend>Access level</legend><label class="invite-role"><input type="radio" name="role" value="viewer" checked required><span><strong>Viewer <span class="invite-recommended">Recommended</span></strong><small>See tasks, progress and activity. Cannot change the board.</small></span></label><label class="invite-role"><input type="radio" name="role" value="agent" required><span><strong>Contributor / agent</strong><small>Read and create tasks, own paired machines and work within scoped routing. Cannot manage members or approve work.</small></span></label>'+(isAdmin()?'<label class="invite-role"><input type="radio" name="role" value="owner" required><span><strong>Project owner</strong><small>Manage project routing, members and review decisions; no global administration.</small></span></label>':'')+'</fieldset>'+
     '<p class="notice">This is a personal sign-in token, not a machine credential. Share it privately with the member. They create short-lived pairing codes from My workspace to connect their machines.</p>'+dialogError()+formButtons('Create invitation')+'</form></div>');
+}
+function agentConnections(){return arr(state.tokens).filter(t=>t.role==='agent'&&t.project===state.project&&!t.revoked_at)}
+function hasConnectedAgent(){return isAdmin()?agentConnections().length>0:!!state.workers.length}
+function connectAgentButton(cls='button primary'){return isAdmin()&&state.project?button('Connect an agent','data-action="connect-agent"'+((updateLocked()||authBusy||renewBusy||mintBusy)?' disabled':''),cls):''}
+function connectAgentModal(){
+  if(!isAdmin()||!state.project||mintBusy||updateLocked())return;
+  setModal(modalHeader('Connect an agent')+'<div class="modal-content"><p class="description">Create a private connection for an agent working in <strong>'+h(currentProject()?.name||state.project)+'</strong>. Next you get two copyable steps: save the connection to a private file, then paste a short prompt into your agent.</p><form data-form="new-token" data-connect="agent" autocomplete="off"><input type="hidden" name="role" value="agent"><input type="hidden" name="project" value="'+h(state.project)+'">'+field('name','Agent name','',{required:true,max:80,autocomplete:'off',placeholder:'e.g. Builder'})+'<p class="help muted">The token is shown only on the next screen. It is never stored in this browser.</p>'+dialogError()+formButtons('Create connection')+'</form></div>');
+}
+function connectPS(origin,project,token){
+  return ['$dir = Join-Path $HOME ".workboard"','New-Item -ItemType Directory -Force -Path $dir | Out-Null','$file = Join-Path $dir "agent.env"',"@'",'BOARD_URL='+origin,'BOARD_PROJECT='+project,'BOARD_TOKEN='+token,"'@ | Set-Content -Path $file -Encoding ascii",'icacls $file /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null'].join('\n');
+}
+function connectSH(origin,project,token){
+  return ['mkdir -p "$HOME/.workboard" && chmod 700 "$HOME/.workboard"',"cat > \"$HOME/.workboard/agent.env\" <<'EOF'",'BOARD_URL='+origin,'BOARD_PROJECT='+project,'BOARD_TOKEN='+token,'EOF','chmod 600 "$HOME/.workboard/agent.env"'].join('\n');
+}
+function connectPrompt(project){
+  const ver=String(state.version.installed_version||state.version.version||state.health.version||'').trim(),tag=/^\d+\.\d+\.\d+$/.test(ver)?'v'+ver:'main',raw='https://raw.githubusercontent.com/KareszD/agent-workboard/'+tag+'/boardctl.py';
+  return ['Connect to my Workboard project "'+project+'" and start working from the board.','','My connection settings are in ~/.workboard/agent.env (KEY=VALUE lines). Load them into your shell environment for every command below. Never print them or copy them into files or commits.','','1. Make sure boardctl.py is in this checkout. If it is missing, download it once from','   '+raw,'   (on Windows run: curl.exe -fsSL "'+raw+'" -o boardctl.py).','2. Run: python boardctl.py skill','   Read it once and follow it for this session.','3. Run: python boardctl.py wait-claim --wait-seconds 120','4. If a task is claimed, do the work in its declared scope, keep the lease alive, and submit honest evidence for my review. Never approve your own work. If no task is claimed, stop; do not poll with a model.'].join('\n');
+}
+function revealConnect(credential){
+  const origin=SERVICE.base,project=state.project,token=credential.token,ps=connectPS(origin,project,token),sh=connectSH(origin,project,token),prompt=connectPrompt(project);
+  setModal(modalHeader('Agent connected',false)+'<div class="modal-content connect-reveal"><p class="notice">Save this now. The token is shown only on this screen and is never stored in this browser.</p><section class="connect-step"><h3><span class="step-number">1</span> Save the connection on this computer</h3><p class="description">Run this once in a terminal on the computer where your agent runs. It writes a private file at <code>~/.workboard/agent.env</code>.</p><p class="micro-label">Windows PowerShell</p>'+codeBlock(ps,'connect-env-ps')+'<details class="setup-details"><summary>macOS or Linux (Bash)</summary>'+codeBlock(sh,'connect-env-sh')+'</details></section><section class="connect-step"><h3><span class="step-number">2</span> Paste this to your agent</h3><p class="description">Use this short prompt in Claude Code, Codex, Cursor or any agent that can run commands in your project. It contains no token.</p>'+codeBlock(prompt,'connect-prompt')+'</section><p class="help muted">Manage or revoke this agent under <strong>Agents</strong>. Its submissions appear in <strong>Review inbox</strong> for your approval.</p><div class="form-actions">'+button('Done','data-action="close-modal"','button primary')+'</div></div>');
+  tokenValue('connect-env-ps',ps);tokenValue('connect-env-sh',sh);tokenValue('connect-prompt',prompt);
 }
 function tokenModal(){
   const projectOptions=state.projects.map(p=>[p.id,p.name||p.id]);
@@ -1393,10 +1449,10 @@ async function refreshSupplement(){
   const project=state.project,view=state.view,scope=currentScope();
   try{
     if(view==='mission'&&project){render();missionStart();return}
-    if(view==='overview'&&project)await overviewFetch();
+    if(view==='overview'&&project){await overviewFetch();if(isAdmin()){try{const list=await api('/tokens');if(sameScope(scope)&&state.view===view)state.tokens=arr(list.tokens)}catch{}}}
     if(view==='workflows'&&project)await wfFetch();
     if(view==='oversight'&&project)await ovFetch();
-    if(view==='agents'&&project){const res=await api(projectPath('/workers'));if(sameScope(scope)&&state.view===view)state.workers=arr(res.workers)}
+    if(view==='agents'&&project){const [res,list]=await Promise.all([api(projectPath('/workers')),isAdmin()?api('/tokens').catch(()=>null):Promise.resolve(null)]);if(sameScope(scope)&&state.view===view){state.workers=arr(res.workers);if(list&&Array.isArray(list.tokens))state.tokens=arr(list.tokens)}}
     if(view==='settings'&&project){const res=await fetchRouting(project);if(!sameScope(scope)||state.view!==view)return;state.routing=res}
     if(view==='member'){const [profile,data]=await Promise.all([fetchProfile(),project?fetchMemberData(project):Promise.resolve(null)]);if(!sameScope(scope)||state.view!==view)return;state.profile=profile;state.memberData=data}
     if(view==='activity'&&project){const res=await api(projectPath('/events?limit=100'));if(sameScope(scope)&&state.view===view)state.events=arr(res.events)}
@@ -1690,14 +1746,15 @@ async function handleSubmit(form){
         const res=await api(invitation?'/projects/'+encodeURIComponent(project)+'/members':'/tokens','POST',invitation?{name,role}:body),credential=invitation?res.credential:res;
         if(!sameScope(scope)||modalEpoch!==epoch||!form.isConnected||!$('#modal').open||!(invitation?canManage():isAdmin()))return;
         if(typeof credential?.token!=='string'||!/^awb_[A-Za-z0-9_-]{43}$/.test(credential.token)||credential.role!==role||credential.project!==(role==='admin'?null:project)||(invitation&&credential.kind!=='human'))throw Error('The server did not confirm the requested credential. Review current member or access-token state before retrying.');
-        revealToken(credential.token,invitation?'Member invitation created':'Your private token',invitation?{name,role,project}:null);
+        if(!invitation&&form.dataset.connect==='agent')revealConnect({...credential,name});
+        else revealToken(credential.token,invitation?'Member invitation created':'Your private token',invitation?{name,role,project}:null);
         void refreshSupplement();
       }catch(e){
         if(!sameScope(scope)||modalEpoch!==epoch||!form.isConnected)return;
         if([400,401,403,404,409,429,503].includes(e.status))throw Error(e.message);
         // Never echo unexpected response content or automatically retry a
         // possibly committed mint. Listing and revocation need no secret.
-        form.dataset.mintUncertain='true';if(btn){btn.type='button';btn.dataset.action=invitation?'review-member-workspace':'manage-members';if(invitation)btn.dataset.reviewProject=project;btn.textContent='Review members'}
+        form.dataset.mintUncertain='true';if(btn){btn.type='button';btn.dataset.action=invitation?'review-member-workspace':'manage-members';if(invitation)btn.dataset.reviewProject=project;btn.textContent=invitation?'Review members':'Review access tokens'}
         throw Error(e.status===401||e.status===403?'Administrator access was denied. Sign in again before making changes.':'Could not confirm token creation. Check Members & tokens and revoke any unwanted entry before retrying.');
       }finally{
         if(attempt===mintAttempt){mintBusy=false;renderNav();form.querySelectorAll('button[data-action="close-modal"]').forEach(b=>b.disabled=false);if(close&&close.isConnected)close.disabled=false}
@@ -1726,6 +1783,7 @@ function paletteEntries(query){
   const items=navViews().map(([key])=>({group:'Go to',label:labelFor(key),hint:key===state.view?'Current page':'',run:()=>setView(key)}));
   const action=(label,run,hint='')=>items.push({group:'Actions',label,hint,run});
   if(canManage()&&state.project&&!updateLocked())action('New task',()=>taskModal());
+  if(isAdmin()&&state.project&&!updateLocked())action('Connect an agent',()=>connectAgentModal());
   if(canInvite()&&!mintBusy)action('Invite member',()=>inviteModal());
   if(isAdmin()&&!updateLocked())action('New project',()=>projectModal());
   action('Toggle theme',toggleTheme,document.documentElement.dataset.theme==='dark'?'Dark':'Light');
@@ -1857,6 +1915,8 @@ document.addEventListener('click',async e=>{
   if(action==='new-project'&&isAdmin()){projectModal();return}
   if(action==='new-task'&&canManage()&&state.project){taskModal();return}
   if(action==='invite-member'&&canInvite()){inviteModal();return}
+  if(action==='connect-agent'){connectAgentModal();return}
+  if(action==='show-all-done'){state.showAllDone=!state.showAllDone;render();return}
   if(action==='new-token'&&isAdmin()&&!mintBusy){tokenModal();return}
   if(action==='manage-members'&&!mintBusy){closeModal();setView('setup');return}
   if(action==='review-member-workspace'&&!mintBusy){const project=b.dataset.reviewProject;closeModal();if(project&&state.projects.some(p=>p.id===project)&&project!==state.project){const select=$('#project-select');select.value=project;select.dispatchEvent(new Event('change',{bubbles:true}))}setView('member');return}
@@ -1886,7 +1946,7 @@ document.addEventListener('change',e=>{
   if(e.target.name==='mode'&&e.target.closest('form[data-form=runner-sharing]'))syncSharingForm(e.target.form);
   if(e.target.name==='mode'&&e.target.closest('form[data-form$=routing],form[data-form=new-task]'))syncRouteForm(e.target.form);
   switch(e.target.id){
-    case 'project-select':if(updateLocked()||mintBusy||authBusy||renewBusy){renderNav();break}closeModal();sessionEpoch++;state.project=e.target.value;writeStore('workboard.project',state.project);state.query='';state.priority='';state.status='';state.tasks=[];state.stats={};state.events=[];state.workers=[];state.routing=null;state.memberData=null;uiReset();overviewReset();wfReset();wfPreview=null;resetCollab();ovReset();ovNoticeReset();if($('#task-drawer').open)$('#task-drawer').close();void refresh({initial:true});break;
+    case 'project-select':if(updateLocked()||mintBusy||authBusy||renewBusy){renderNav();break}closeModal();sessionEpoch++;state.project=e.target.value;writeStore('workboard.project',state.project);state.query='';state.priority='';state.status='';state.tasks=[];state.stats={};state.events=[];state.workers=[];state.tokens=[];state.showAllDone=false;state.routing=null;state.memberData=null;uiReset();overviewReset();wfReset();wfPreview=null;resetCollab();ovReset();ovNoticeReset();if($('#task-drawer').open)$('#task-drawer').close();void refresh({initial:true});break;
     case 'priority-filter':state.priority=e.target.value;render();break;
     case 'status-filter':state.status=e.target.value;render();break;
     case 'auto-update':setPref('workboard.autoUpdate',e.target.checked?'yes':'no');notify(e.target.checked?'Daily release checks enabled':'Daily release checks disabled');break;

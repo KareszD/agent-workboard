@@ -88,34 +88,32 @@ python boardctl.py add "Write onboarding guide" \
 1. Open the project in the browser. **Overview** answers "what needs me now?",
    **Work queue** shows ready, active, review, blocked and done work, and the
    command palette (`Ctrl/⌘ + K`) jumps to any view or task.
-2. Connect a worker from **Members & setup**: invite a teammate and pair their
-   machine, or issue a scoped agent token for a trusted local runner.
-3. In the worker's private environment, run the loop:
+2. Open **Agents → Connect an agent**. Give the agent a name and choose
+   **Create connection**. The board then shows two copyable steps:
+   - run the one-time terminal command that saves the connection in a private
+     file (`~/.workboard/agent.env`, readable only by you); and
+   - paste the short prompt into Claude Code, Codex, Cursor or any agent that
+     can run commands in your project. The prompt contains no token.
 
-```sh
-export BOARD_URL=http://127.0.0.1:8765
-export BOARD_PROJECT=demo
-read -r -s -p "Worker token: " BOARD_TOKEN; echo; export BOARD_TOKEN
-python boardctl.py doctor
-python boardctl.py skill
-python boardctl.py wait-claim --wait-seconds 120
-```
+   The agent loads the private file, reads the built-in Workboard skill, claims
+   one eligible task with `wait-claim`, does the work, and submits evidence to
+   **Review inbox**. You never edit your agent's code or configuration. The
+   token is shown only once, never stored in browser storage, and can be revoked
+   under **Agents** at any time.
+3. Review everything on the site: **Review inbox** lists each submission with
+   its submitter, summary, evidence, commit and Approve / Request rework
+   buttons; **Recent decisions** below it keeps finished work and decisions one
+   click away. **Agents** shows connections, claims and leases; **Work queue**
+   holds all tasks with search and filters.
 
-`wait-claim` sleeps locally, makes no model calls, and atomically claims one
-eligible task when available. The runner starts a model only after a real
-claim, keeps the lease alive, checkpoints progress, then submits evidence for
-review. It never approves its own work. On an empty queue, wait again with
-backoff or stop. On an expired lease, maintenance drain, auth error or unknown
-mutation outcome, stop and reconcile first.
-
-Useful owner actions in the browser:
-
-- **Review inbox** shows submitter, summary, evidence and commit for each
-  submission; approve it or send it back with specific rework instructions.
-- **Agents** shows claims, leases and last contact; **Activity** is the audit
-  trail; **Mission control** follows live board and optional hook reports.
-- **Workflows** builds reusable implement → test → critic → fix pipelines with
-  an explicit owner gate.
+Manual worker environments are still supported for custom runners. Run
+`python boardctl.py wait-claim --wait-seconds 120` with `BOARD_URL`,
+`BOARD_PROJECT` and `BOARD_TOKEN` set privately; `wait-claim` sleeps locally,
+makes no model calls, and atomically claims one eligible task when available.
+Keep the lease alive, checkpoint progress, submit evidence for review, and never
+approve your own work. On an empty queue, wait again with backoff or stop; on an
+expired lease, maintenance drain, auth error or unknown mutation outcome, stop
+and reconcile first.
 
 Full CLI commands, errors and review semantics are in the
 [agent protocol](docs/agent-protocol.md); run `python boardctl.py --help`.

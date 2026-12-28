@@ -242,3 +242,34 @@ Checked on the integrated branch with disposable local data only:
   without a new index to keep the schema unchanged.
 - Fake in-app notification delivery, remote provider launch and billing/quota
   attestation remain out of scope, as before.
+
+## Follow-up 0.5.6: making the first five minutes work
+
+The 0.5.5 redesign made the board look calmer but still left a new owner asking
+*where do I click to connect an agent, and where do I review things?* Version
+0.5.6 closes that gap:
+
+- **Connect an agent is one place and two copyable steps.** Overview (when no
+  agent is connected), Work queue, Agents and Setup all offer **Connect an
+  agent**. It names the agent, creates one project-scoped token through the
+  existing secure mint, then shows a terminal command that writes the token to a
+  private `~/.workboard/agent.env` file and a short **token-free** prompt to
+  paste into Claude Code, Codex, Cursor or any command-capable agent. The token
+  is shown once and cleared from the page/copy map when the dialog closes.
+- **Connected agents are visible immediately** under **Agents → Agent
+  connections** (waiting for first task, active, or revocable) instead of only
+  appearing after a claim.
+- **Only four primary views:** Overview, Work queue, Review inbox and Agents.
+  Mission control, Activity, Workflows, Oversight, Setup, My workspace and
+  Settings live under a collapsed **More tools** sidebar group (and the mobile
+  More sheet). The default "Manual / direct" routing bar no longer appears
+  until routing is actually configured.
+- **Review everything in one place:** Review inbox adds **Recent decisions**
+  under the pending queue so approved work and evidence stay one click away.
+- **Faster large boards:** Work queue renders the 20 most recent Done cards
+  with an explicit "Show all N done tasks" toggle (and the same cap in list
+  view), instead of mounting hundreds of finished cards at once.
+- Added the opt-in Chrome smoke `tests/browser_connect_smoke.py` covering the
+  whole flow from empty project to approved result, plus token clearing and
+  primary navigation.
+

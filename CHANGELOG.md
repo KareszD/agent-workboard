@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.5.6
+
+- Make connecting an agent a one-place, two-step flow. **Agents → Connect an
+  agent** (also on Overview, Work queue and Setup) creates a project-scoped agent
+  token once, then shows a copyable command that writes it to a private local
+  `~/.workboard/agent.env` file and a short token-free prompt to paste into any
+  coding agent. Connected agents appear immediately under Agents with status and
+  a Revoke action.
+- Simplify the main path: only Overview, Work queue, Review inbox and Agents are
+  primary in the sidebar; the other tools live under a collapsed **More tools**
+  group. The default "Manual / direct" routing bar is hidden until routing is
+  configured.
+- Review everything on the site: Review inbox now shows **Recent decisions**
+  for finished work, and Work queue caps the Done column at the 20 most recent
+  tasks with an explicit "Show all" toggle so large boards stay fast.
+
+## 0.5.5
 
 - Redesigned web UI around the daily review loop. Grouped sidebar, mobile
   bottom tab bar with a More sheet, command palette (Ctrl/Cmd+K), `/` to search
@@ -21,8 +37,6 @@
 - Slim README; deep deployment, backup and managed-update guidance moved to
   `docs/operations.md`. Add `docs/design-review.md` and the opt-in Chrome
   smoke `tests/browser_unslop_smoke.py`.
-
-## 0.5.5
 
 - Fix manual update checks so an explicit owner/administrator refresh can
   revalidate the fixed public release after a shared 90-second cooldown,

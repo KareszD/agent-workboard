@@ -34,6 +34,10 @@ launch a model; ordinary unregistered manual tokens remain supported. Run:
    On real completion use `hook review ID --summary "actual result" --evidence
    "actual proof or limitation"` (add `--review-kind playtest` when needed).
    Review is not Done. Never automate owner approval or fabricate evidence.
+   If context reports own_claims or project_agents, explicitly permitted
+   direct completion uses `complete ID` with the current claim receipt.
+   Project_agents also allows scoped non-active `complete-bulk ID ...`.
+   Direct Done is not independent review; retain actual evidence as appropriate.
 5. The runner can invoke another bounded wait after handoff. No work available
    is a normal result. For explicit claims, pause and review, use a fresh,
    stable global --request-id and preserve it privately before calling. The

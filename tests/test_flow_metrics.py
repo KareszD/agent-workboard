@@ -174,7 +174,7 @@ class FlowMetricsTest(unittest.TestCase):
         self.event(t,"workflow_gate_approved",START+20,{"run_id":"run","step_key":"gate","attempt":2})
         m=self.metrics()
         self.assertEqual(m["throughput"],{"submitted_attempts":0,"approved_attempts":0,"rework_attempts":0,
-                                         "workflow_gate_approvals":1,"workflow_gate_reworks":1})
+                                         "workflow_gate_approvals":1,"workflow_gate_reworks":1,"direct_completions":0})
         self.assertIsNone(m["latency"]["submit_to_decision"]["median_seconds"])
 
     def test_limit_no_partial_totals(self):

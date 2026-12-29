@@ -32,6 +32,12 @@ def is_route(tail):
     return tail == ["review-delegations"] or (len(tail) == 3 and tail[0] == "tasks" and tail[2] == "independent-review")
 
 
+def validate_replay_key(c, key):
+    """Reject known secret metadata before the outer durable replay fence."""
+    if redact_visible(key, stored_receipts(c)) != key:
+        raise AuthError(400, "Independent review idempotency keys must not contain credentials or lease receipts")
+
+
 def _credential(value):
     if not isinstance(value, str) or not TOKEN_ID_RE.fullmatch(value):
         raise BoardError(400, "Use an exact non-secret credential ID")
@@ -186,7 +192,8 @@ def _decide(board, c, project, task_id, body, principal, now):
     status = "done" if decision == "approve" else "ready"
     record = {"status": "approved" if decision == "approve" else "rework",
               "reviewer": board._principal_name(principal), "note": note, "at": at,
-              "method": "delegated_agent_review", "submission_id": expected_id, "review_digest": expected_digest}
+              "method": "delegated_agent_review", "reviewer_key": actor_key(project, board._principal_id(principal)),
+              "submission_id": expected_id, "review_digest": expected_digest}
     evidence["decision"] = record
     c.execute("UPDATE workboard_tasks SET status=?,review_evidence=?,updated_at=? WHERE project_id=? AND id=?",
               (status, _json(evidence), at, project, task_id))

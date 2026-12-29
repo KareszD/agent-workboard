@@ -91,6 +91,7 @@ class IndependentReviewTest(unittest.TestCase):
         evidence=dict(final["review_evidence"]);decision=evidence.pop("decision")
         self.assertEqual(evidence,original["review_evidence"])
         self.assertEqual(decision["method"],"delegated_agent_review");self.assertEqual(decision["reviewer"],"B")
+        self.assertEqual(decision["reviewer_key"],actor_key("demo",self.agent_b["id"]))
         self.assertEqual(decision["submission_id"],ref["submission_id"]);self.assertEqual(decision["review_digest"],ref["review_digest"])
         self.assertEqual(decision["note"],"")
         self.assertTrue(self.ok("GET",self.path(dependent),self.admin)["task"]["claimable"])
@@ -153,6 +154,36 @@ class IndependentReviewTest(unittest.TestCase):
         self.assertEqual(self.call("GET",self.path(first)+"/independent-review",self.b)[0],409)
         self.assertEqual(self.call("POST",self.path(first)+"/independent-review",self.b,{"decision":"approve","expected_submission_id":1,"expected_review_digest":"0"*64})[0],409)
         self.assertEqual(self.ok("GET",self.path(first),self.admin)["task"]["status"],"review")
+
+    def test_secret_keys_rejected_before_durable_replay_fence(self):
+        submitted=self.new(); self.submit(submitted)
+        active=self.new("Separate active task")
+        lease=self.ok("POST",self.path(active)+"/claim",self.a,{})["lease_id"]
+        grant={"credential_id":self.agent_b["id"],"enabled":True}
+        secret_cases=(("actual scoped bearer",self.b),("session shape","aws_"+"X"*43),
+                      ("pairing shape","awp_"+"X"*43),("actual active lease",lease))
+        before=self.dump()
+        for label,key in secret_cases:
+            with self.subTest(route="grant",kind=label):
+                self.assertEqual(self.call("PATCH",GRANTS,self.admin,grant,key)[0],400)
+        self.assertEqual(self.dump(),before,"Rejected keys must not allocate a grant or a durable replay fence")
+        self.assertEqual(self.call("PATCH",GRANTS,self.admin,grant,"review-grant-safe-01")[0],200)
+        ref=self.ref(submitted)
+        before=self.dump()
+        for label,key in secret_cases:
+            with self.subTest(route="decision",kind=label):
+                self.assertEqual(self.decide(submitted,ref,key=key)[0],400)
+        self.assertEqual(self.dump(),before,"Rejected keys must not create a decision or a durable replay fence")
+        self.assertEqual(self.decide(submitted,ref,key="review-decision-safe-01")[0],200)
+        self.assertEqual(self.decide(submitted,ref,key="review-decision-safe-01")[0],200)
+        with closing(sqlite3.connect(self.db)) as db:
+            # Only the two controlled safe replay keys, not secrets.
+            found=db.execute("SELECT key FROM request_fences WHERE key IN (?,?) ORDER BY key",
+                             ("review-grant-safe-01","review-decision-safe-01")).fetchall()
+            self.assertEqual(found,[("review-decision-safe-01",),("review-grant-safe-01",)])
+            n=db.execute("SELECT COUNT(*) FROM workboard_events WHERE project_id='demo' AND task_id=? AND type='approved'",(submitted,)).fetchone()[0]
+            self.assertEqual(n,1)
+        self.assertEqual(self.ok("GET",self.path(active),self.admin)["task"]["status"],"in_progress")
 
     def test_browser_identity_and_csrf_grant_guard(self):
         admin_cookie, admin_id = self.login(self.admin)

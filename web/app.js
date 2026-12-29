@@ -1428,7 +1428,7 @@ function decisionCard(t){
   const approve=canManage()&&underReview&&(!t.workflow||t.workflow.can_approve),rework=canManage()&&underReview&&(!t.workflow||t.workflow.can_rework),d=obj(ev.decision);
   return '<section class="decision-card'+(underReview?' pending':'')+'" aria-labelledby="evidence-heading"><h3 id="evidence-heading">Review evidence'+(underReview?badge(waiting(submittedAt(t))||'Waiting for review','review'):d.status?badge(d.status==='approved'?'Approved':'Sent back',d.status==='approved'?'done':'blocked'):'')+'</h3>'+
     (has?submissionHtml(t):'<p class="review-summary muted">No submission evidence was recorded.</p>')+
-    (d.status&&(d.reviewer||d.at)?'<p class="review-by">'+(d.method==='delegated_agent_review'?'Independent agent review by ':'')+h(d.reviewer||'Reviewer')+(d.at?' · '+h(ago(d.at)):'')+'</p>':'')+(d.note?'<p class="review-summary">'+h(d.note)+'</p>':'')+
+    (d.status&&(d.reviewer||d.at)?'<p class="review-by">'+(d.method==='delegated_agent_review'?'Independent agent review by ':'')+h(d.reviewer||'Reviewer')+(d.method==='delegated_agent_review'&&/^[a-f0-9]{16}$/.test(d.reviewer_key||'')?' · Reviewer '+h(d.reviewer_key):'')+(d.at?' · '+h(ago(d.at)):'')+'</p>':'')+(d.note?'<p class="review-summary">'+h(d.note)+'</p>':'')+
     (approve||rework?'<div class="decision-bar">'+(approve?button('Approve','data-action="approve" data-id="'+h(t.id)+'"','button primary'):'')+(rework?button('Request rework','data-action="rework" data-id="'+h(t.id)+'"','button danger'):'')+'</div>':'')+'</section>';
 }
 function checkpointHtml(value){

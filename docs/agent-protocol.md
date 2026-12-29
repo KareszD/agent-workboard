@@ -341,5 +341,8 @@ the board before retrying. Registered review credentials use their own existing
 `--runner-state` and current approved/ready connection. The project event wait
 can tell agents when a new submission occurs without model polling. A shared
 credential cannot review its own task; distinct credentials are not a guarantee
-that the physical people or models were actually independent. No hosted MCP or
+that the physical people or models were actually independent. Decisions retain the
+project-specific reviewer key (also used for Mission attribution), not a bearer.
+Never use credentials or a lease receipt as a request idempotency key.
+No hosted MCP or
 provider permission is granted by this delegation.

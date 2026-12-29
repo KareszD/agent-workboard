@@ -105,6 +105,11 @@ python boardctl.py add "Write onboarding guide" \
    or display names differ. Existing legacy connection files are not changed.
    The connection list shows real board observations, not provider readiness,
    and the matching Mission actor reference links the displayed identity.
+   Use a trusted private user home and terminal: the copied setup contains
+   the bearer, and clipboard history, shell history or transcripts outside
+   the browser may retain it. Do not paste it in a shared or recorded shell;
+   revoke the connection if the bearer is exposed. The setup is not intended
+   to defend against someone who can replace paths in your user home.
 3. Review everything on the site: **Review inbox** lists each submission with
    its submitter, summary, evidence, commit and Approve / Request rework
    buttons; **Recent decisions** below it keeps finished work and decisions one

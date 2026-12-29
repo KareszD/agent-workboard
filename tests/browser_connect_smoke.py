@@ -185,7 +185,7 @@ class BrowserConnect(InvitationContract):
         self.assertIn("Mission "+key1[:6],browser.js(first_row+".innerText"));self.assertIn("Mission "+key2[:6],browser.js(second_row+".innerText"))
         browser.js("document.querySelector('.agent-connections [data-view-link=mission]').click()")
         browser.wait_js("document.querySelectorAll('#mc-actor-rows [data-actor-key]').length===2","separate same-name measured actors")
-        self.assertTrue(browser.js("!!document.querySelector('[data-actor-key="+key1+"]')&&!!document.querySelector('[data-actor-key="+key2+"]')"))
+        self.assertTrue(browser.js("!!document.querySelector('[data-actor-key=\""+key1+"\"]')&&!!document.querySelector('[data-actor-key=\""+key2+"\"]')"))
         browser.js("setView('settings')")
         browser.wait_js("state.view==='settings'&&!state.busy", "settings view")
         self.assertTrue(browser.js("document.querySelector('#nav-more').open"))

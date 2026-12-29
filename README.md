@@ -91,7 +91,8 @@ python boardctl.py add "Write onboarding guide" \
 2. Open **Agents → Connect an agent**. Give the agent a name and choose
    **Create connection**. The board then shows two copyable steps:
    - run the one-time terminal command that saves the connection in a private
-     file (`~/.workboard/agent.env`, readable only by you); and
+     file (`~/.workboard/tok_<connection-id>/agent.env`, readable only by you,
+     created once without overwriting an existing connection); and
    - paste the short prompt into Claude Code, Codex, Cursor or any agent that
      can run commands in your project. The prompt contains no token.
 
@@ -99,7 +100,11 @@ python boardctl.py add "Write onboarding guide" \
    one eligible task with `wait-claim`, does the work, and submits evidence to
    **Review inbox**. You never edit your agent's code or configuration. The
    token is shown only once, never stored in browser storage, and can be revoked
-   under **Agents** at any time.
+   under **Agents** at any time. Create one connection for each independently
+   measured agent; sharing credentials groups their activity even when runners
+   or display names differ. Existing legacy connection files are not changed.
+   The connection list shows real board observations, not provider readiness,
+   and the matching Mission actor reference links the displayed identity.
 3. Review everything on the site: **Review inbox** lists each submission with
    its submitter, summary, evidence, commit and Approve / Request rework
    buttons; **Recent decisions** below it keeps finished work and decisions one

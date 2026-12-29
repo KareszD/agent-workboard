@@ -66,7 +66,10 @@ class BrowserMember(InvitationContract):
                 self.assertNotIn(human,hi)
                 browser.js("signout()")
                 browser.wait_js("!!document.querySelector('[data-form=login]')&&!authBusy","sign out")
-                browser.login(human);self.workspace(browser)
+                browser.login(human);browser.js("setView('agents')")
+                browser.wait_js("state.view==='agents'&&!state.busy&&!!document.querySelector('#view [data-view-link=member]')","contributor Agents workspace link")
+                browser.js("document.querySelector('#view [data-view-link=member]').click()")
+                browser.wait_js("!!document.querySelector('.member-profile')&&state.memberData?.project===state.project","contributor Agent setup via workspace")
                 self.assertTrue(browser.js("state.profile.credential.kind==='human'&&state.profile.member.name==="+json.dumps("Synthetic Human "+kind)))
                 self.assertTrue(browser.js("!!document.querySelector('[data-action=pair-machine]')&&!document.querySelector('[data-action=change-member-role]')"))
                 self.assertEqual(browser.js("Array.from(document.querySelectorAll('.integration-card')).length"),8)
@@ -139,7 +142,10 @@ class BrowserMember(InvitationContract):
                 self.assertTrue(browser.js("""Array.from(document.querySelectorAll('.member-overview,.member-section,.integration-card,.runner-row,.credential-row,.settings-jump .button')).every(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.left>=-1&&r.right<=innerWidth+1})"""),"workspace viewport overflow")
                 browser.js("signout()")
                 browser.wait_js("!!document.querySelector('[data-form=login]')&&!authBusy","second sign out")
-                browser.login(viewer);self.workspace(browser)
+                browser.login(viewer);browser.js("setView('agents')")
+                browser.wait_js("state.view==='agents'&&!state.busy","viewer Agents")
+                self.assertFalse(browser.js("!!document.querySelector('#view [data-view-link=member]')||!!document.querySelector('#view [data-action=connect-agent]')"))
+                self.workspace(browser)
                 self.assertTrue(browser.js("!document.querySelector('[data-action=pair-machine]')&&!document.querySelector('[data-action=change-member-role]')&&!document.querySelector('[data-credential-row="+childid+"]')"))
                 if kind=="root":
                     # Managed member role changes and replacement credentials

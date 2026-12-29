@@ -1693,6 +1693,7 @@ class Board:
                 "next_since": max((e["id"] for e in events), default=0)}
 
     def _workers(self, c: sqlite3.Connection, project: str, now: float) -> dict:
+        from .overview import actor_key
         rows = [r for r in self._rows(c, project) if r["status"] == "in_progress"]
         workers = []
         for worker in c.execute("SELECT * FROM workboard_workers WHERE project_id=? ORDER BY last_seen DESC", (project,)):
@@ -1700,6 +1701,7 @@ class Board:
             task = own[0] if own else None
             workers.append({
                 "id": worker["id"], "name": worker["name"], "worker": worker["name"], "role": worker["role"],
+                "actor_key": actor_key(project, worker["id"]),
                 "last_seen": _iso(worker["last_seen"]),
                 "status": "active" if own else ("idle" if now-worker["last_seen"] < 900 else "offline"),
                 "current_task": task["id"] if task else None, "task_id": task["id"] if task else None,

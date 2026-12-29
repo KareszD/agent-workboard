@@ -330,12 +330,40 @@ class MetricsHttpTest(unittest.TestCase):
         row=m["by_actor"]["rows"][0]
         live=self.ok("GET",base+"/overview/live",self.viewer)
         self.assertEqual(row["actor_key"],live["workers"][0]["key"])
+        worker=self.ok("GET",base+"/workers",self.viewer)["workers"][0]
+        self.assertEqual(worker["actor_key"],row["actor_key"])
+        self.assertEqual(worker["id"],self.agent_a["id"])
         self.assertEqual(row["throughput"],{"submitted_attempts":1,"approved_attempts":1,"rework_attempts":0,"direct_completions":0})
         self.assertEqual(row["usage"]["coverage"],{"submitted_attempts":1,"with_report":1})
         self.assertNotIn(receipt,json.dumps(m))
         self.assertEqual(self.call("GET",path,self.other)[0],403)
         self.assertEqual(self.call("GET",path)[0],401)
         self.assertEqual(self.call("GET",path+"?project=other",self.a)[0],404)
+
+    def test_worker_mission_references_distinguish_same_name_without_new_activity(self):
+        base="/projects/demo"
+        a=self.server.auth.create_token("Same measured label","agent","demo")
+        b=self.server.auth.create_token("Same measured label","agent","demo")
+        self.assertEqual(self.ok("GET",base+"/workers",self.viewer)["workers"],[])
+        for actor in (a,b):
+            task=self.new();lease=self.ok("POST",base+"/tasks/"+task+"/claim",actor["token"],{})["lease_id"]
+            self.ok("POST",base+"/tasks/"+task+"/submit",actor["token"],{"lease_id":lease,"summary":"Independent synthetic result"})
+        workers_path=base+"/workers"
+        with closing(sqlite3.connect(self.db.resolve().as_uri()+"?mode=ro",uri=True)) as c:
+            before=list(c.iterdump());workers=self.ok("GET",workers_path,self.viewer)["workers"]
+            metrics=self.ok("GET",base+"/overview/metrics",self.viewer)
+            self.assertEqual(list(c.iterdump()),before)
+        byid={r["id"]:r for r in workers}
+        self.assertEqual(set(byid),{a["id"],b["id"]})
+        self.assertEqual(byid[a["id"]]["name"],byid[b["id"]]["name"])
+        expected={actor_key("demo",v["id"]) for v in (a,b)}
+        self.assertEqual(len(expected),2)
+        self.assertEqual({r["actor_key"] for r in workers},expected)
+        self.assertEqual({r["actor_key"] for r in metrics["by_actor"]["rows"]},expected)
+        self.assertTrue(all(r["throughput"]["submitted_attempts"]==1 for r in metrics["by_actor"]["rows"]))
+        self.assertNotIn(a["token"],json.dumps(workers));self.assertNotIn(b["token"],json.dumps(workers))
+        self.assertEqual(self.call("GET",workers_path,self.other)[0],403)
+        self.assertEqual(self.call("GET",workers_path)[0],401)
 
 
 if __name__ == "__main__":

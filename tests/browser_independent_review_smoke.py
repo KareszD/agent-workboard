@@ -56,7 +56,7 @@ class BrowserIndependentReview(unittest.TestCase):
         self.assertTrue(b.js("document.documentElement.scrollWidth<=window.innerWidth+2&&document.querySelector('#modal').getBoundingClientRect().right<=innerWidth+2"))
         self.change_permission(b,"enable")
         self.assertTrue(self.ok("GET",GRANTS,self.b)["can_review"])
-        self.assertEqual(self.ok("GET",P+"/completion-policy",self.admin)["mode"],"review_required")
+        self.assertEqual(self.ok("GET",P+"/completion-policy",self.admin)["completion_policy"]["mode"],"review_required")
         self.assertEqual(self.decide(task,self.ref(task))[0],200)
         b.js("refresh({force:true})")
         b.wait_js("!state.busy&&taskById("+json.dumps(task)+").status==='done'","actual independently reviewed task")

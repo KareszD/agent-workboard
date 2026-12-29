@@ -53,8 +53,23 @@ function canManage(){return ['admin','owner'].includes(state.me?.role)}
 const completionModes=[['review_required','Require review (default)'],['own_claims','Agents may finish their own active claims'],['project_agents','Project agents may mark tasks Done']];
 function completionMode(){return currentProject()?.completion_policy||'review_required'}
 function canDirectTask(t){return !!t&&t.status!=='done'&&!t.workflow&&(canManage()||(state.me?.role==='agent'&&completionMode()==='project_agents'&&t.status!=='in_progress'&&!t.owner_hold))}
-function completionSettings(){const mode=completionMode(),name=completionModes.find(x=>x[0]===mode)?.[1]||completionModes[0][1];return '<section class="panel panel-padded" id="settings-completion"><div class="panel-heading"><h2>Task completion</h2>'+badge(name)+'</div><p class="description">Choose how this project marks tasks Done. An optional note is enough for human approvals. Direct completion is recorded separately from approval; it does not claim independent review or testing.</p>'+(canManage()?button('Change completion policy','data-action="completion-policy"'):'')+'</section>'}
+function completionSettings(){const mode=completionMode(),name=completionModes.find(x=>x[0]===mode)?.[1]||completionModes[0][1];return '<section class="panel panel-padded" id="settings-completion"><div class="panel-heading"><h2>Task completion</h2>'+badge(name)+'</div><p class="description">Choose how this project marks tasks Done. An optional note is enough for human approvals. Direct completion is recorded separately from approval; it does not claim independent review or testing.</p>'+(canManage()?'<div class="action-row">'+button('Change completion policy','data-action="completion-policy"')+button('Manage independent reviewers','data-action="review-delegations"')+'</div><p class="help">You can delegate ordinary review to selected existing agent credentials without enabling direct Done.</p>':'')+'</section>'}
 function completionPolicyModal(){if(!state.project||!canManage())return;setModal(modalHeader('Task completion policy')+'<div class="modal-content"><p>Choose the rules for this project only. Require review keeps existing agent behavior. Own claims require the current lease receipt. Project agents grants every scoped agent credential permission to mark other non-active tasks Done, including bulk selections. Owner holds and workflow gates remain protected, and agents cannot override another active lease. Only owners/admins can change this policy.</p><form data-form="completion-policy" data-project="'+h(state.project)+'">'+field('mode','Completion policy',completionMode(),{options:completionModes,required:true})+dialogError()+formButtons('Save policy')+'</form></div>')}
+async function reviewDelegationsModal(){
+  if(!state.project||!canManage()||sessionMutationBlocked())return;
+  const scope=currentScope(),title=modalHeader('Independent reviewers');
+  setModal(title+'<div class="modal-content"><p role="status">Reading current reviewer permissions...</p></div>');
+  const epoch=modalEpoch;
+  let result;
+  try{result=await api(projectPath('/review-delegations'))}
+  catch(e){if(sameScope(scope)&&epoch===modalEpoch)notify(e.message||'Reviewer permissions unavailable',true);return}
+  if(!sameScope(scope)||epoch!==modalEpoch||!canManage()||sessionMutationBlocked()||result?.can_manage!==true)return;
+  const rows=arr(result.credentials).filter(r=>r&&/^tok_[a-f0-9]{24}$/.test(r.credential_id)&&(r.eligible===true||r.enabled===true));
+  const enabled=rows.filter(r=>r.enabled===true&&r.eligible===true).length;
+  const options=rows.map(r=>[r.credential_id,(r.label||'Agent')+' / '+r.credential_id+' / '+(r.enabled?(r.eligible?'delegated':'inactive delegation'):'not delegated')]);
+  const form=rows.length?'<form data-form="review-delegation" data-project="'+h(scope.project)+'">'+field('credential_id','Existing agent credential',rows[0].credential_id,{required:true,options})+field('action','Permission change','',{required:true,options:[['','Choose a change'],['enable','Delegate independent review'],['disable','Revoke independent review']]})+'<label class="checkbox"><input type="checkbox" name="confirm" value="yes" required><span>I confirm this change for the selected credential in this project.</span></label>'+dialogError()+formButtons('Save reviewer permission')+'</form>':'<p class="notice">No eligible agent credentials yet. Connect a separate agent or pair a machine first.</p>';
+  setModal(title+'<div class="modal-content"><p class="description">'+h(enabled)+' active delegated reviewer'+(enabled===1?'':'s')+'. Delegation is off by default. A selected agent may approve or return another credential\'s ordinary submitted Review task via the explicit CLI command. It cannot approve its own submission, change workflow gates, bypass holds or unfinished prerequisites, or mark unreviewed work Done.</p><p class="help">Choose a trusted, separate reviewer. Different credentials do not prove that different models performed independent testing. No new credential is issued and no provider is contacted.</p>'+(result.eligible_list_truncated===true?'<p class="notice">Some credentials are not listed. Use the exact credential ID with boardctl review-delegations.</p>':'')+form+'</div>');
+}
 function completionButton(tasks,where){return tasks.some(canDirectTask)?button('Mark Done…','data-action="complete-select" data-where="'+h(where)+'"'):''}
 function completionModal(tasks,single=false){const choices=tasks.filter(canDirectTask);if(!choices.length)return;setModal(modalHeader(single?'Mark '+choices[0].id+' Done':'Mark selected tasks Done')+'<div class="modal-content"><p class="description">This changes task status and may unblock dependents. It is not approval, independent review or testing. Include any unfinished prerequisites in your selection. Workflow cards use their own review and gate decisions.</p><form data-form="complete-tasks" data-project="'+h(state.project)+'">'+(!single?'<div class="action-row">'+button('Select all shown','data-action="completion-select-all"')+button('Clear selection','data-action="completion-select-none"')+'</div>':'')+'<div class="completion-choices" role="group" aria-label="Tasks to mark Done">'+choices.map(t=>'<label class="completion-choice"><input type="checkbox" name="task_ids" value="'+h(t.id)+'"'+(single?' checked':'')+'><span><strong>'+h(t.id)+' · '+h(t.title)+'</strong><small>'+h(statusLabel(t.status))+(t.owner_hold?' · Owner hold':'')+'</small></span></label>').join('')+'</div><p id="completion-count" aria-live="polite"></p>'+(state.partial?'<p class="notice">Only the retrieved tasks are shown; other tasks will not change.</p>':'')+field('note','Note (optional)','',{type:'textarea',max:8000,placeholder:'Why this is being marked Done, if useful'})+(canManage()?'<label class="checkbox"><input type="checkbox" name="override_active"><span>Explicitly revoke selected active leases (workers must stop using their old receipts)</span></label><label class="checkbox"><input type="checkbox" name="override_holds"><span>Clear owner holds on selected tasks</span></label>':'')+dialogError()+formButtons('Mark Done')+'</form></div>');syncCompletionSelection($('#modal-body form[data-form="complete-tasks"]'))}
 function syncCompletionSelection(form){if(!form)return;const count=form.querySelectorAll('input[name="task_ids"]:checked').length,total=form.querySelectorAll('input[name="task_ids"]').length;form.querySelector('#completion-count').textContent=count+' of '+total+' selected'+(count>1000?' (select at most 1,000 per operation)':'');const b=form.querySelector('button[type="submit"]');b.textContent='Mark '+count+' Done';b.disabled=!count||count>1000}
@@ -808,7 +823,7 @@ function reviewHistoryHtml(){
   if(!decisions.length)return '';
   return '<section class="review-history" aria-labelledby="review-history-heading"><div class="section-head"><div><h2 id="review-history-heading">Recent decisions</h2><p class="muted">Finished work and what you decided. Open any task to read its evidence.</p></div>'+button('Open work queue','data-view-link="board"')+'</div><div class="panel review-history-list">'+decisions.map(t=>{
     const ev=submissionOf(t),d=obj(ev.decision),direct=t.direct_completion,ok=!direct&&d.status==='approved';
-    return '<article class="history-row"><div class="history-main"><span class="task-id">'+h(t.id)+'</span><button type="button" class="table-title" data-task="'+h(t.id)+'">'+h(t.title)+'</button><small>'+h([submittedBy(t)&&'by '+submittedBy(t),direct?'marked Done by '+direct.actor:d.reviewer&&'approved by '+d.reviewer,direct?ago(direct.at):d.at?ago(d.at):ago(t.updated_at)].filter(Boolean).join(' · '))+'</small></div><div class="history-side">'+badge(direct?'Marked Done':ok?'Approved':'Done',ok?'done':'')+button('Open','data-task="'+h(t.id)+'"')+'</div></article>';
+    return '<article class="history-row"><div class="history-main"><span class="task-id">'+h(t.id)+'</span><button type="button" class="table-title" data-task="'+h(t.id)+'">'+h(t.title)+'</button><small>'+h([submittedBy(t)&&'by '+submittedBy(t),direct?'marked Done by '+direct.actor:d.reviewer&&'approved by '+d.reviewer,direct?ago(direct.at):d.at?ago(d.at):ago(t.updated_at)].filter(Boolean).join(' · '))+'</small></div><div class="history-side">'+badge(direct?'Marked Done':ok?(d.method==='delegated_agent_review'?'Agent approved':'Approved'):'Done',ok?'done':'')+button('Open','data-task="'+h(t.id)+'"')+'</div></article>';
   }).join('')+'</div></section>';
 }
 function renderReview(){
@@ -1455,7 +1470,7 @@ function decisionCard(t){
   const approve=canManage()&&underReview&&(!t.workflow||t.workflow.can_approve),rework=canManage()&&underReview&&(!t.workflow||t.workflow.can_rework),d=obj(ev.decision);
   return '<section class="decision-card'+(underReview?' pending':'')+'" aria-labelledby="evidence-heading"><h3 id="evidence-heading">Review evidence'+(underReview?badge(waiting(submittedAt(t))||'Waiting for review','review'):d.status?badge(d.status==='approved'?'Approved':'Sent back',d.status==='approved'?'done':'blocked'):'')+'</h3>'+
     (has?submissionHtml(t):'<p class="review-summary muted">No submission evidence was recorded.</p>')+
-    (d.note?'<p class="review-by">'+h(d.reviewer||'Reviewer')+(d.at?' · '+h(ago(d.at)):'')+'</p><p class="review-summary">'+h(d.note)+'</p>':'')+
+    (d.status&&(d.reviewer||d.at)?'<p class="review-by">'+(d.method==='delegated_agent_review'?'Independent agent review by ':'')+h(d.reviewer||'Reviewer')+(d.method==='delegated_agent_review'&&/^[a-f0-9]{16}$/.test(d.reviewer_key||'')?' · Reviewer '+h(d.reviewer_key):'')+(d.at?' · '+h(ago(d.at)):'')+'</p>':'')+(d.note?'<p class="review-summary">'+h(d.note)+'</p>':'')+
     (approve||rework?'<div class="decision-bar">'+(approve?button('Approve','data-action="approve" data-id="'+h(t.id)+'"','button primary'):'')+(rework?button('Request rework','data-action="rework" data-id="'+h(t.id)+'"','button danger'):'')+'</div>':'')+'</section>';
 }
 function checkpointHtml(value){
@@ -1818,6 +1833,24 @@ async function handleSubmit(form){
       const res=type==='new-task'?await api(projectPath('/tasks'),'POST',body):await api(taskPath(id),'PATCH',body);
       closeModal();await refresh({force:true});notify(type==='new-task'?'Task created':'Task updated');await openTask(res.task?.id||id);return;
     }
+    if(type==='review-delegation'){
+      const scope=currentScope(),epoch=modalEpoch;
+      if(form.dataset.project!==scope.project||sessionMutationBlocked()||!canManage())throw Error('Project or account changed. Refresh first.');
+      if(form.dataset.delegationUncertain==='true')throw Error('Close and reopen the dialog to check current permissions before retrying.');
+      if(!/^tok_[a-f0-9]{24}$/.test(String(data.credential_id||''))||!['enable','disable'].includes(data.action)||data.confirm!=='yes')throw Error('Choose and confirm the exact credential and permission change.');
+      const enabled=data.action==='enable';
+      try{
+        const result=await api(projectPath('/review-delegations'),'PATCH',{credential_id:data.credential_id,enabled});
+        if(!sameScope(scope)||epoch!==modalEpoch||!form.isConnected)return;
+        if(result?.credential_id!==data.credential_id||result.enabled!==enabled)throw Error('Unexpected permission receipt');
+      }catch(e){
+        if(!sameScope(scope)||epoch!==modalEpoch||!form.isConnected)return;
+        if([400,401,403,404,409,429,503].includes(e.status))throw Error(e.message);
+        form.dataset.delegationUncertain='true';
+        throw Error('Could not confirm the permission change. Close and reopen this dialog to check current permissions before retrying.');
+      }
+      closeModal();notify(enabled?'Independent review delegated':'Independent review revoked');return;
+    }
     if(type==='completion-policy'||type==='complete-tasks'){
       if(form.dataset.project!==state.project||sessionMutationBlocked())throw Error('Project or account changed. Refresh first.');
       if(type==='completion-policy'){
@@ -2011,13 +2044,14 @@ document.addEventListener('click',async e=>{
   if(action==='cancel-update'){cancelUpdateModal();return}
   if(action==='refresh-update'){void pollUpdate({manual:true});return}
   if(action==='dismiss-update'){if(!updateLocked()){state.updateNoticeDismissed=true;renderUpdateUI()}return}
-  if((updateLocked()||renewBusy)&&['new-project','new-task','new-token','invite-member','revoke-token','edit-task','approve','rework','completion-policy','complete-select','complete-single','toggle-hold','mark-ready','check-update','change-project-routing','change-task-routing','runner-enable','runner-disable','adopt-member-profile','edit-member-profile','pair-machine','runner-sharing','grant-member','issue-member-credential','change-member-role','remove-member','revoke-member-credential','cancel-pairing','adopt-task-requester'].includes(action)){notify('Board changes are paused while the update is being resolved.',true);return}
+  if((updateLocked()||renewBusy)&&['new-project','new-task','new-token','invite-member','revoke-token','edit-task','approve','rework','completion-policy','review-delegations','complete-select','complete-single','toggle-hold','mark-ready','check-update','change-project-routing','change-task-routing','runner-enable','runner-disable','adopt-member-profile','edit-member-profile','pair-machine','runner-sharing','grant-member','issue-member-credential','change-member-role','remove-member','revoke-member-credential','cancel-pairing','adopt-task-requester'].includes(action)){notify('Board changes are paused while the update is being resolved.',true);return}
   if(action==='adopt-member-profile'||action==='edit-member-profile'){profileModal(action==='adopt-member-profile');return}
   if(action==='pair-machine'){pairModal(b.dataset.kind);return}
   if(action==='integration-details'){integrationDetails(b.dataset.integration);return}
   if(action==='runner-sharing'){void sharingModal(b.dataset.runner);return}
   if(['grant-member','change-member-role','issue-member-credential','remove-member','revoke-member-credential','cancel-pairing'].includes(action)){memberActionModal(action,b.dataset.id);return}
   if(action==='completion-policy'){completionPolicyModal();return}
+  if(action==='review-delegations'){void reviewDelegationsModal();return}
   if(action==='complete-select'){completionModal(b.dataset.where==='review'?reviewTasks():filteredTasks());return}
   if(action==='completion-select-all'||action==='completion-select-none'){const form=b.closest('form');for(const el of form.querySelectorAll('input[name="task_ids"]'))el.checked=action==='completion-select-all';syncCompletionSelection(form);return}
   if(action==='change-project-routing'){if(routeManage())routingModal();return}

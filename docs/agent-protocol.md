@@ -302,3 +302,47 @@ Direct completion creates a `completed_direct` event (and `direct_completion`
 metadata), preserves any previously submitted evidence, and never creates
 a synthetic submission, approval, or test result. Overview and Mission report
 these actions separately. The task status still unblocks dependencies normally.
+
+
+### Opt-in independent reviewer (not a direct completion)
+
+By default only the existing manager approval workflow is available. If a
+project owner explicitly delegates independent review to one **existing** scoped
+agent credential, that agent may review another credential's ordinary current
+native Review submission. This does not enable Playtest, workflow gates, direct
+Done, owner holds, active claims or unfinished prerequisites. Do not approve
+work you did not independently verify. The board records the real separate
+credential decision; it cannot prove the external evidence itself.
+
+Owner/admin: in Settings → Task completion → Manage independent reviewers,
+select the exact existing agent credential and explicitly delegate or revoke
+review. The equivalent CLI accepts an exact non-secret credential ID:
+
+```sh
+python boardctl.py review-delegations
+python boardctl.py review-delegations --credential-id tok_<24-hex> --enable --confirm
+python boardctl.py review-delegations --credential-id tok_<24-hex> --disable --confirm
+```
+
+A reviewer reads the authorized exact reference and examines the actual task
+brief, current submission and evidence through ordinary scoped commands. Only
+then may the reviewer submit that exact decision, with the returned ID and
+digest substituted for the example placeholders:
+
+```sh
+python boardctl.py independent-review T-1
+python boardctl.py independent-review T-1 --decision approve --expected-submission-id 123 --expected-review-digest <64-hex> --note "Independent evidence accepted" --confirm
+```
+
+For rework use `--decision rework` and a factual `--note`. A new submission,
+changed brief, revoked grant or other intervening lifecycle change cannot be
+approved by an earlier reference. If a request has uncertain outcome, inspect
+the board before retrying. Registered review credentials use their own existing
+`--runner-state` and current approved/ready connection. The project event wait
+can tell agents when a new submission occurs without model polling. A shared
+credential cannot review its own task; distinct credentials are not a guarantee
+that the physical people or models were actually independent. Decisions retain the
+project-specific reviewer key (also used for Mission attribution), not a bearer.
+Never use credentials or a lease receipt as a request idempotency key.
+No hosted MCP or
+provider permission is granted by this delegation.

@@ -818,6 +818,18 @@ class Handler(BaseHTTPRequestHandler):
             (len(parts) == 5 and parts[2] == "tasks" and parts[4] == "claim")
         )
         if key is not None:
+            # Independent review is an explicit new mutation boundary: do
+            # not let a mistaken credential or lease receipt become durable
+            # replay metadata before the domain's note/identity checks.
+            from . import independent_review
+            if len(parts) >= 3 and parts[0] == "projects" and independent_review.is_route(parts[2:]):
+                conn = self.server.board._connect()
+                try:
+                    conn.execute("PRAGMA query_only=ON")
+                    conn.execute("BEGIN")
+                    independent_review.validate_replay_key(conn, key)
+                finally:
+                    conn.close()
             fingerprint = hashlib.sha256(json.dumps([method, parts, query, body], ensure_ascii=False,
                                                       sort_keys=True, separators=(",", ":"),
                                                       allow_nan=False).encode("utf-8")).hexdigest()

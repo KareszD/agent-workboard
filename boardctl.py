@@ -859,6 +859,19 @@ def parser() -> argparse.ArgumentParser:
     bulk.add_argument("--override-holds", action="store_true")
     cp = sub.add_parser("completion-policy", help="Inspect or set project completion policy (owner/admin to change).")
     cp.add_argument("--mode", choices=("review_required", "own_claims", "project_agents"))
+    rd = sub.add_parser("review-delegations", help="Inspect explicit independent review grants; owner/admin may grant or revoke an existing scoped agent.")
+    rd.add_argument("--credential-id", help="Exact non-secret credential ID, not a bearer token")
+    rm = rd.add_mutually_exclusive_group()
+    rm.add_argument("--enable", action="store_true")
+    rm.add_argument("--disable", action="store_true")
+    rd.add_argument("--confirm", action="store_true")
+    ir = sub.add_parser("independent-review", help="Read an exact delegated review reference, or explicitly decide that inspected submission.")
+    ir.add_argument("id")
+    ir.add_argument("--decision", choices=("approve", "rework"))
+    ir.add_argument("--expected-submission-id", type=int)
+    ir.add_argument("--expected-review-digest")
+    ir.add_argument("--note", default="")
+    ir.add_argument("--confirm", action="store_true", help="Confirm you independently reviewed this exact submission")
     note = sub.add_parser("note", help="Append a task comment using authenticated identity.")
     note.add_argument("id")
     note.add_argument("body")
@@ -1162,6 +1175,29 @@ def execute(args: argparse.Namespace) -> tuple[Any, str | None]:
     if args.cmd == "completion-policy":
         return req("PATCH" if args.mode else "GET", c.project_path("/completion-policy"),
                    {"mode": args.mode} if args.mode else None)
+    if args.cmd == "review-delegations":
+        path = c.project_path("/review-delegations")
+        if args.enable or args.disable:
+            if not args.confirm or not args.credential_id or not re.fullmatch(r"tok_[a-f0-9]{24}", args.credential_id):
+                raise BoardError("Delegation changes require an exact credential ID and --confirm.", exit_code=2)
+            return req("PATCH", path, {"credential_id": args.credential_id, "enabled": args.enable})
+        if args.credential_id or args.confirm:
+            raise BoardError("Use --enable or --disable for a delegation change.", exit_code=2)
+        return req("GET", path)
+    if args.cmd == "independent-review":
+        path = base + "/" + identifier(args.id, "task ID") + "/independent-review"
+        if args.decision is None:
+            if args.confirm or args.expected_submission_id is not None or args.expected_review_digest or args.note:
+                raise BoardError("Review reference read does not accept decision fields.", exit_code=2)
+            return req("GET", path)
+        if (not args.confirm or not args.expected_submission_id or args.expected_submission_id < 1
+                or not args.expected_review_digest or not re.fullmatch(r"[a-f0-9]{64}", args.expected_review_digest)):
+            raise BoardError("Review decision requires the exact inspected submission ID and digest, plus --confirm.", exit_code=2)
+        if args.decision == "rework" and not args.note.strip():
+            raise BoardError("Rework needs a factual note.", exit_code=2)
+        return req("POST", path, {"decision": args.decision, "expected_submission_id": args.expected_submission_id,
+                                   "expected_review_digest": args.expected_review_digest, "note": args.note,
+                                   **runner_fields(args, c, ready=True, kind="cli")})
     if args.cmd == "complete-bulk":
         return req("POST", base + "/complete-bulk", {"task_ids": [identifier(i, "task ID") for i in args.ids],
                    "note": args.note, "override_active": args.override_active, "override_holds": args.override_holds,

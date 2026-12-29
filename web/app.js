@@ -1373,7 +1373,10 @@ function connectionId(id){return typeof id==='string'&&/^tok_[a-f0-9]{24}$/.test
 function connectionPath(id){if(!connectionId(id))throw Error('The server did not confirm a valid connection identity. Review the current access-token list before retrying.');return '~/.workboard/'+id+'/agent.env'}
 function connectPS(origin,project,token,id){
   connectionPath(id);
+  // One interactive script block: an ACL/identity failure must abort the
+  // entire paste, even in terminals that otherwise execute separate lines.
   return [
+    '& {',
     '$ErrorActionPreference = "Stop"',
     '$root = Join-Path $HOME ".workboard"',
     'if (-not (Test-Path -LiteralPath $root)) { New-Item -ItemType Directory -Path $root | Out-Null }',
@@ -1397,7 +1400,8 @@ function connectPS(origin,project,token,id){
     '$bytes = [Text.Encoding]::ASCII.GetBytes($content + [Environment]::NewLine)',
     '$stream = [IO.FileStream]::new($file, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)',
     'try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }',
-    'Write-Output "Saved a new private Workboard connection."'
+    'Write-Output "Saved a new private Workboard connection."',
+    '}'
   ].join('\n');
 }
 function connectSH(origin,project,token,id){

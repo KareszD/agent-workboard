@@ -82,6 +82,7 @@ class BrowserConnect(InvitationContract):
         self.assertTrue(token.startswith("awb_"))
         self.assertIn("BOARD_PROJECT=" + a, ps)
         self.assertIn("BOARD_URL=" + plain, ps)
+        self.assertTrue(ps.startswith("& {\n") and ps.endswith("\n}"),"One interactive fail-closed script block")
         self.assertIn("SetAccessControl", ps)
         self.assertIn("[IO.FileMode]::CreateNew", ps)
         self.assertIn("chmod 600", sh)
@@ -137,6 +138,10 @@ class BrowserConnect(InvitationContract):
             self.run_setup(home,ps,sh,expected_ok=False);self.assertTrue(path1.read_bytes()==original)
             self.run_setup(home,ps2,sh2,expected_ok=True);self.assertTrue(path1.read_bytes()==original and token2.encode() in path2.read_bytes());self.assert_private_file(path2)
             self.assertEqual(legacy.read_bytes(),b"old private connection retained\n")
+        with tempfile.TemporaryDirectory(prefix="workboard-connect-unsafe-root-") as temp:
+            home=Path(temp);root_file=home/".workboard";root_file.write_bytes(b"not a directory\n")
+            self.run_setup(home,ps,sh,expected_ok=False)
+            self.assertTrue(root_file.is_file() and root_file.read_bytes()==b"not a directory\n")
         # Simulate the first agent following its own pasted prompt.
         task = self.req("POST", f"/projects/{a}/tasks", {"title": "First task from an agent", "kind": "code"},
                         token=self.admin)[1]["task"]["id"]

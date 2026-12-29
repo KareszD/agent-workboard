@@ -356,6 +356,8 @@ class Board:
             c.executescript(MISSION_SCHEMA)
             from .completion import SCHEMA as COMPLETION_SCHEMA
             c.executescript(COMPLETION_SCHEMA)
+            from .independent_review import SCHEMA as INDEPENDENT_REVIEW_SCHEMA
+            c.executescript(INDEPENDENT_REVIEW_SCHEMA)
         finally:
             if self._anchor is None:
                 c.close()
@@ -1848,8 +1850,9 @@ class Board:
             body = {}
         if not isinstance(body, dict):
             raise BoardError(400, "Expected a JSON object")
-        from . import completion
-        if completion.is_route(tail):
+        from . import completion, independent_review
+        special = completion if completion.is_route(tail) else independent_review if independent_review.is_route(tail) else None
+        if special is not None:
             if method == "GET":
                 c = self._connect()
                 try:
@@ -1858,14 +1861,14 @@ class Board:
                     self._project(c, project_id)
                     principal = self._fresh_member_principal(c, principal)
                     self._scope(principal, project_id)
-                    return completion.handle(self, c, method, project_id, tail, query, body, principal, time.time())
+                    return special.handle(self, c, method, project_id, tail, query, body, principal, time.time())
                 finally:
                     c.close()
             with self._tx() as c:
                 self._project(c, project_id)
                 principal = self._fresh_member_principal(c, principal)
                 self._scope(principal, project_id)
-                return completion.handle(self, c, method, project_id, tail, query, body, principal, time.time())
+                return special.handle(self, c, method, project_id, tail, query, body, principal, time.time())
         from .collaboration import event_snapshot, fresh_principal, handle_messages, is_message_read, is_message_write
         if method == "GET" and tail == ["events", "feed"]:
             return event_snapshot(self, project_id, query, principal)

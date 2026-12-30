@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.9
+
+- Let a project owner explicitly delegate ordinary Review decisions to an existing project-scoped agent credential. Reviewers must check the exact current submission, use a distinct credential, and cannot approve their own work. Keep Playtest, workflow gates, active claims, owner holds and unfinished prerequisites out of delegated review.
+- Add Settings and CLI controls to grant and revoke this permission. Record normal approvals or rework decisions with the actual reviewer and submission reference; do not enable direct Done or change existing completion policies. The new delegation table starts empty.
+- Improve per-agent setup and attribution with scoped credential identities so equally named agents remain distinguishable in Mission and review. No automatic credential creation or external provider calls.
+
 ## 0.5.8
 
 - Show measured per-agent activity in Mission control: submitted attempts, independent decisions, direct completions, matched work/review wait, and reported token/cost coverage. Filter the existing activity timeline by agent without extra telemetry or model calls. Missing usage remains unknown; reported usage is not verified billing.
